@@ -25,6 +25,7 @@ public struct StatUIActions {
     public var onRefreshNow: (() -> Void)?
     public var onResetNetworkTotals: (() -> Void)?
     public var onRefreshPublicIP: (() -> Void)?
+    public var onRequestLocationPermission: (() -> Void)?
 
     public var onOpenDashboard: (() -> Void)?
     public var onOpenHistory: ((ModuleID?) -> Void)?
@@ -49,6 +50,7 @@ public struct StatUIActions {
         onRefreshNow: (() -> Void)? = nil,
         onResetNetworkTotals: (() -> Void)? = nil,
         onRefreshPublicIP: (() -> Void)? = nil,
+        onRequestLocationPermission: (() -> Void)? = nil,
         onOpenDashboard: (() -> Void)? = nil,
         onOpenHistory: ((ModuleID?) -> Void)? = nil,
         onOpenSettings: ((String?) -> Void)? = nil,
@@ -69,6 +71,7 @@ public struct StatUIActions {
         self.onRefreshNow = onRefreshNow
         self.onResetNetworkTotals = onResetNetworkTotals
         self.onRefreshPublicIP = onRefreshPublicIP
+        self.onRequestLocationPermission = onRequestLocationPermission
         self.onOpenDashboard = onOpenDashboard
         self.onOpenHistory = onOpenHistory
         self.onOpenSettings = onOpenSettings

@@ -133,7 +133,9 @@ def main():
         "NSHighResolutionCapable": True,
         "NSBluetoothAlwaysUsageDescription": "Stat reads paired Bluetooth device battery levels when the Bluetooth module is enabled.",
         "NSBluetoothPeripheralUsageDescription": "Stat reads paired Bluetooth device battery levels when the Bluetooth module is enabled.",
-        "NSLocationWhenInUseUsageDescription": "Stat optionally reads the current Wi-Fi network name (SSID) when inspecting Network details.",
+        "NSLocationUsageDescription": "Stat optionally reads the connected Wi-Fi network name (SSID) when inspecting Network details.",
+        "NSLocationWhenInUseUsageDescription": "Stat optionally reads the connected Wi-Fi network name (SSID) when inspecting Network details.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Stat optionally reads the connected Wi-Fi network name (SSID) when inspecting Network details.",
         "NSHumanReadableCopyright": "MIT License — Optimized StatNext rewrite",
     }
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
@@ -153,8 +155,11 @@ def main():
     # 5. Programmatic compact AppIcon.icns
     generate_icns(resources / "AppIcon.icns")
 
-    # 6. Ad-hoc sign and verify
-    run(["codesign", "--force", "--deep", "--sign", "-", APP_BUNDLE])
+    # 6. Ad-hoc sign embedded tools individually (without app entitlements), then sign main bundle with Location entitlement.
+    entitlements_path = ROOT / "Scripts" / "Stat.entitlements"
+    run(["codesign", "--force", "--sign", "-", macos / "statctl"])
+    run(["codesign", "--force", "--sign", "-", helpers / "StatFanHelper"])
+    run(["codesign", "--force", "--sign", "-", "--entitlements", entitlements_path, APP_BUNDLE])
     run(["codesign", "--verify", "--deep", "--strict", APP_BUNDLE])
 
     # 7. Size report

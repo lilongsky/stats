@@ -1771,7 +1771,9 @@ private final class NetPopoverContentView: BaseModulePopoverView {
     }
 
     @objc private func openLocationSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
+        if let req = actions.onRequestLocationPermission {
+            req()
+        } else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
             NSWorkspace.shared.open(url)
         }
     }

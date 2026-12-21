@@ -287,6 +287,10 @@ public final class ProbeRegistry: @unchecked Sendable {
         netProbe.forceRefreshPublicIP()
     }
 
+    public func requestNetworkLocationPermission() {
+        netProbe.requestLocationPermission()
+    }
+
     public func sampleOnce(for module: ModuleID, demand: DemandFlags) {
         lock.lock()
         let currentConfig = config

@@ -309,6 +309,9 @@ private final class StatAppDelegate: NSObject, NSApplicationDelegate {
         actions.onRefreshPublicIP = { [weak self] in
             self?.probeRegistry.refreshNetworkPublicIP()
         }
+        actions.onRequestLocationPermission = { [weak self] in
+            self?.probeRegistry.requestNetworkLocationPermission()
+        }
         actions.onTogglePause = { [weak self] in
             guard let self else { return false }
             self.isPaused.toggle()

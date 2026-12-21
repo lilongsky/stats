@@ -48,6 +48,7 @@ let package = Package(
                 .linkedFramework("SystemConfiguration"),
                 .linkedFramework("DiskArbitration"),
                 .linkedFramework("CoreWLAN"),
+                .linkedFramework("CoreLocation"),
                 .linkedFramework("IOBluetooth"),
                 .linkedFramework("Foundation"),
             ]

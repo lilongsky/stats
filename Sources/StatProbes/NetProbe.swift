@@ -1,3 +1,5 @@
+import AppKit
+import CoreLocation
 import CoreWLAN
 import Darwin
 import Foundation
@@ -30,11 +32,51 @@ public final class NetProbe: @unchecked Sendable {
         }
     }
 
+    private final class LocationAuthBridge: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
+        weak var owner: NetProbe?
+        var manager: CLLocationManager?
+
+        init(owner: NetProbe) {
+            self.owner = owner
+        }
+
+        func requestOrOpenSettings() {
+            if manager == nil {
+                let mgr = CLLocationManager()
+                mgr.delegate = self
+                manager = mgr
+            }
+            guard let mgr = manager else { return }
+            switch mgr.authorizationStatus {
+            case .notDetermined:
+                NSApp.activate(ignoringOtherApps: true)
+                mgr.requestWhenInUseAuthorization()
+            case .denied, .restricted:
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
+                    NSWorkspace.shared.open(url)
+                }
+            case .authorizedAlways, .authorizedWhenInUse:
+                owner?.invalidateConnectionCaches()
+                owner?.onAsyncUpdate?()
+            @unknown default:
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        }
+
+        func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+            owner?.invalidateConnectionCaches()
+            owner?.onAsyncUpdate?()
+        }
+    }
+
     private let lock = NSLock()
     private let scQueue = DispatchQueue(label: "eu.exelban.StatNext.net.sc", qos: .utility)
     private var dynamicStore: SCDynamicStore?
     private var callbackBox: Unmanaged<CallbackBox>?
     private var wifiEventBridge: WiFiEventBridge?
+    private var locationAuthBridge: LocationAuthBridge?
 
     // Push-updated cached metadata (zero per-tick SCDynamicStore IPC).
     private var primaryInterface = "en0"
@@ -181,10 +223,25 @@ public final class NetProbe: @unchecked Sendable {
         let store = dynamicStore
         let unmanaged = callbackBox
         let bridge = wifiEventBridge
+        let locBridge = locationAuthBridge
         dynamicStore = nil
         callbackBox = nil
         wifiEventBridge = nil
+        locationAuthBridge = nil
         lock.unlock()
+
+        if let locBridge {
+            let cleanup = {
+                locBridge.manager?.delegate = nil
+                locBridge.manager = nil
+                locBridge.owner = nil
+            }
+            if Thread.isMainThread {
+                cleanup()
+            } else {
+                DispatchQueue.main.async(execute: cleanup)
+            }
+        }
 
         if bridge != nil {
             let wifiClient = CWWiFiClient.shared()
@@ -215,6 +272,22 @@ public final class NetProbe: @unchecked Sendable {
         hasCounterBaseline = false
         prevUsed64Bit = false
         lock.unlock()
+    }
+
+    public func requestLocationPermission() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let bridge: LocationAuthBridge
+            self.lock.lock()
+            if let existing = self.locationAuthBridge {
+                bridge = existing
+            } else {
+                bridge = LocationAuthBridge(owner: self)
+                self.locationAuthBridge = bridge
+            }
+            self.lock.unlock()
+            bridge.requestOrOpenSettings()
+        }
     }
 
     public func invalidateConnectionCaches() {
