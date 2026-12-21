@@ -1,0 +1,4 @@
+module CTelemetryBridge {
+    header "CTelemetryBridge.h"
+    export *
+}

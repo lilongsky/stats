@@ -1,0 +1,2128 @@
+import AppKit
+import StatCore
+
+public protocol ModulePopoverContentView: NSView {
+    func update(snapshot: TelemetrySnapshot, store: TelemetrySnapshotStore, config: AppConfig)
+}
+
+enum TelemetrySeriesHelper {
+    static func firstSeries(in store: TelemetrySnapshotStore, keys: [String], fallback: Float? = nil) -> [Float] {
+        for key in keys {
+            let values = store.series(key)
+            if !values.isEmpty { return values }
+        }
+        if let fallback, fallback.isFinite {
+            return [fallback, fallback]
+        }
+        return []
+    }
+}
+
+enum ModulePopoverFactory {
+    static func makeView(
+        for module: ModuleID,
+        actions: StatUIActions
+    ) -> ModulePopoverContentView {
+        switch module {
+        case .cpu: return CPUPopoverContentView(actions: actions)
+        case .gpu: return GPUPopoverContentView(actions: actions)
+        case .ram: return RAMPopoverContentView(actions: actions)
+        case .disk: return DiskPopoverContentView(actions: actions)
+        case .net: return NetPopoverContentView(actions: actions)
+        case .battery: return BatteryPopoverContentView(actions: actions)
+        case .sensors: return SensorsPopoverContentView(actions: actions)
+        case .clock: return ClockPopoverContentView(actions: actions)
+        case .bluetooth: return BluetoothPopoverContentView(actions: actions)
+        }
+    }
+}
+
+// MARK: - Shared Base Helpers
+
+private class BaseModulePopoverView: NSView, ModulePopoverContentView {
+    let module: ModuleID
+    let actions: StatUIActions
+    let stack = NSStackView()
+    private let shortcutsContainer = NSStackView()
+    private let shortcutsSection = NSStackView()
+    private var renderedShortcutIDs: [String] = []
+
+    init(module: ModuleID, actions: StatUIActions) {
+        self.module = module
+        self.actions = actions
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+
+        shortcutsSection.translatesAutoresizingMaskIntoConstraints = false
+        shortcutsSection.orientation = .vertical
+        shortcutsSection.alignment = .leading
+        shortcutsSection.spacing = 4
+
+        shortcutsContainer.translatesAutoresizingMaskIntoConstraints = false
+        shortcutsContainer.orientation = .vertical
+        shortcutsContainer.alignment = .leading
+        shortcutsContainer.spacing = 6
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func update(snapshot: TelemetrySnapshot, store: TelemetrySnapshotStore, config: AppConfig) {
+        updateShortcuts(for: config.module(module))
+    }
+
+    func isSectionHidden(_ name: String, config: AppConfig) -> Bool {
+        config.module(module).hiddenSections.contains(name)
+    }
+
+    func addArrangedFullWidth(_ view: NSView) {
+        stack.addArrangedSubview(view)
+        view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    }
+
+    func makeKeyValueRow(key: String, valueLabel: NSTextField) -> NSStackView {
+        let k = HIGTheme.makeLabel(key, font: HIGTheme.captionFont(11.5), color: .secondaryLabelColor)
+        valueLabel.font = HIGTheme.monospacedDigits(11.5, weight: .medium)
+        valueLabel.alignment = .right
+        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
+        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = NSStackView(views: [k, HIGTheme.makeFlexibleSpacer(), valueLabel])
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        return row
+    }
+
+    func makeColorKeyValueRow(color: NSColor, key: String, valueLabel: NSTextField) -> NSStackView {
+        let dot = NSView()
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3.5
+        dot.layer?.backgroundColor = color.cgColor
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 7),
+            dot.heightAnchor.constraint(equalToConstant: 7),
+        ])
+        let k = HIGTheme.makeLabel(key, font: HIGTheme.captionFont(11.5), color: .secondaryLabelColor)
+        valueLabel.font = HIGTheme.monospacedDigits(11.5, weight: .medium)
+        valueLabel.alignment = .right
+        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
+        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = NSStackView(views: [dot, k, HIGTheme.makeFlexibleSpacer(), valueLabel])
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        return row
+    }
+
+    func makeSectionHeader(_ title: String) -> NSTextField {
+        HIGTheme.makeLabel(title.uppercased(), font: HIGTheme.captionFont(10, weight: .semibold), color: .tertiaryLabelColor)
+    }
+
+    func makeCardStack(spacing: CGFloat = 5, padding: CGFloat = 8) -> (card: NSView, stack: NSStackView) {
+        let card = HIGTheme.makeCardView(cornerRadius: 9)
+        let inner = NSStackView()
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        inner.orientation = .vertical
+        inner.alignment = .leading
+        inner.spacing = spacing
+        card.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.topAnchor.constraint(equalTo: card.topAnchor, constant: padding),
+            inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -padding),
+            inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: padding),
+            inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -padding),
+        ])
+        return (card, inner)
+    }
+
+    func attachShortcutsFooter() {
+        let divider = HIGTheme.makeDivider()
+        shortcutsSection.addArrangedSubview(divider)
+        divider.widthAnchor.constraint(equalTo: shortcutsSection.widthAnchor).isActive = true
+        shortcutsSection.addArrangedSubview(makeSectionHeader(L("popover.shortcuts")))
+        shortcutsSection.addArrangedSubview(shortcutsContainer)
+        shortcutsContainer.widthAnchor.constraint(equalTo: shortcutsSection.widthAnchor).isActive = true
+        addArrangedFullWidth(shortcutsSection)
+        shortcutsSection.isHidden = true
+    }
+
+    private func updateShortcuts(for moduleConfig: ModuleConfig) {
+        let slots = Array(moduleConfig.shortcuts.prefix(4))
+        let ids = slots.map { "\($0.toolID ?? "")|\($0.bundleIdentifier)|\($0.targetURL ?? "")|\($0.displayName)" }
+        if ids == renderedShortcutIDs { return }
+        renderedShortcutIDs = ids
+
+        for view in shortcutsContainer.arrangedSubviews {
+            shortcutsContainer.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+
+        if slots.isEmpty {
+            shortcutsSection.isHidden = true
+            return
+        }
+        shortcutsSection.isHidden = false
+
+        var index = 0
+        while index < slots.count {
+            let row = NSStackView()
+            row.translatesAutoresizingMaskIntoConstraints = false
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.distribution = .fillEqually
+            row.spacing = 6
+            let end = min(slots.count, index + 2)
+            for slot in slots[index..<end] {
+                let btn = ShortcutButton(slot: slot)
+                btn.target = self
+                btn.action = #selector(launchShortcut(_:))
+                row.addArrangedSubview(btn)
+            }
+            if end - index == 1 && slots.count > 2 {
+                row.addArrangedSubview(HIGTheme.makeFlexibleSpacer())
+            }
+            shortcutsContainer.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: shortcutsContainer.widthAnchor).isActive = true
+            index += 2
+        }
+    }
+
+    @objc private func launchShortcut(_ sender: ShortcutButton) {
+        let slot = sender.slot
+        if let rawTarget = slot.targetURL, !rawTarget.isEmpty {
+            if rawTarget.hasPrefix("x-apple.") {
+                if let url = URL(string: rawTarget) {
+                    NSWorkspace.shared.open(url)
+                }
+                return
+            }
+            let fileURL = URL(fileURLWithPath: rawTarget)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.activates = true
+                NSWorkspace.shared.openApplication(at: fileURL, configuration: cfg, completionHandler: nil)
+                return
+            }
+        }
+        guard !slot.bundleIdentifier.isEmpty,
+              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: slot.bundleIdentifier) else { return }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg, completionHandler: nil)
+    }
+}
+
+private final class ShortcutButton: NSButton {
+    let slot: AppShortcutSlot
+
+    init(slot: AppShortcutSlot) {
+        self.slot = slot
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let labelText: String
+        if let tid = slot.toolID, tid != "custom", tid != "none" {
+            labelText = L("tool.\(tid)")
+        } else {
+            labelText = slot.displayName
+        }
+        title = labelText
+        bezelStyle = .rounded
+        controlSize = .small
+        font = HIGTheme.captionFont(11, weight: .medium)
+        imagePosition = .imageLeading
+        lineBreakMode = .byTruncatingTail
+        toolTip = labelText
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("\(L("popover.shortcuts")): \(labelText)")
+
+        image = Self.resolveIcon(for: slot)
+        heightAnchor.constraint(equalToConstant: 25).isActive = true
+    }
+
+    private static func resolveIcon(for slot: AppShortcutSlot) -> NSImage? {
+        if let rawTarget = slot.targetURL, rawTarget.hasPrefix("x-apple.") {
+            let sym: String
+            switch slot.toolID {
+            case "network": sym = "network"
+            case "battery": sym = "battery.100"
+            case "bluetooth": sym = "wave.3.right"
+            case "datetime": sym = "calendar.badge.clock"
+            default: sym = "gearshape"
+            }
+            return HIGTheme.symbol(sym, size: 12.5, weight: .medium, color: .controlAccentColor)
+        }
+        if let rawTarget = slot.targetURL, rawTarget.hasPrefix("/"),
+           FileManager.default.fileExists(atPath: rawTarget) {
+            let icon = NSWorkspace.shared.icon(forFile: rawTarget)
+            icon.size = NSSize(width: 15, height: 15)
+            return icon
+        }
+        if !slot.bundleIdentifier.isEmpty,
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: slot.bundleIdentifier) {
+            let icon = NSWorkspace.shared.icon(forFile: url.path)
+            icon.size = NSSize(width: 15, height: 15)
+            return icon
+        }
+        return HIGTheme.symbol("app", size: 12, weight: .regular, color: .secondaryLabelColor)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+/// Reusable Top Processes table card (up to 15 rows, zero churn!).
+private final class TopProcessesCard: NSView {
+    enum MetricMode {
+        case cpu
+        case ram
+        case disk
+    }
+
+    private let metricMode: MetricMode
+    private var rows: [(name: NSTextField, value: NSTextField)] = []
+    private let emptyLabel = HIGTheme.makeLabel(L("popover.noData"), font: HIGTheme.captionFont(11), color: .tertiaryLabelColor)
+
+    init(mode: MetricMode, maxRows: Int = 15) {
+        self.metricMode = mode
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        let card = HIGTheme.makeCardView(cornerRadius: 9)
+        addSubview(card)
+        let inner = NSStackView()
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        inner.orientation = .vertical
+        inner.alignment = .leading
+        inner.spacing = 4
+        card.addSubview(inner)
+
+        let title = HIGTheme.makeLabel(L("popover.topProcesses").uppercased(), font: HIGTheme.captionFont(10, weight: .semibold), color: .tertiaryLabelColor)
+        inner.addArrangedSubview(title)
+
+        for _ in 0..<maxRows {
+            let name = HIGTheme.makeLabel("", font: HIGTheme.captionFont(11.5), color: .labelColor)
+            let val = HIGTheme.makeLabel("", font: HIGTheme.monospacedDigits(11.5, weight: .medium), color: .secondaryLabelColor, alignment: .right)
+            val.setContentHuggingPriority(.required, for: .horizontal)
+            val.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let row = NSStackView(views: [name, HIGTheme.makeFlexibleSpacer(), val])
+            row.translatesAutoresizingMaskIntoConstraints = false
+            row.orientation = .horizontal
+            row.spacing = 6
+            inner.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+            row.isHidden = true
+            rows.append((name, val))
+        }
+        inner.addArrangedSubview(emptyLabel)
+
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: topAnchor),
+            card.bottomAnchor.constraint(equalTo: bottomAnchor),
+            card.leadingAnchor.constraint(equalTo: leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: trailingAnchor),
+            inner.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
+            inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
+            inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func update(entries: [ProcessEntry], limit: Int = 5) {
+        let clampedLimit = max(0, min(rows.count, limit))
+        let shown = Array(entries.prefix(clampedLimit))
+        emptyLabel.isHidden = !shown.isEmpty
+        for i in 0..<rows.count {
+            let rowView = rows[i].name.superview
+            if i < shown.count {
+                let p = shown[i]
+                rows[i].name.stringValue = p.name
+                switch metricMode {
+                case .cpu:
+                    rows[i].value.stringValue = String(format: "%.1f%%", p.cpuPercent)
+                case .ram:
+                    rows[i].value.stringValue = HIGTheme.formatBytes(p.memoryBytes)
+                case .disk:
+                    let totalIO = p.diskReadBytesPerSec + p.diskWriteBytesPerSec
+                    rows[i].value.stringValue = HIGTheme.formatBytesPerSec(totalIO, compact: false)
+                }
+                rowView?.isHidden = false
+            } else {
+                rowView?.isHidden = true
+            }
+        }
+    }
+}
+
+/// Reusable dual-rate (↓ / ↑) Top Network Apps card (up to 15 pre-allocated rows, zero churn).
+private final class NetTopProcessesCard: NSView {
+    private struct Row {
+        let container: NSStackView
+        let name: NSTextField
+        let rx: NSTextField
+        let tx: NSTextField
+    }
+
+    private var rows: [Row] = []
+    private let emptyLabel = HIGTheme.makeLabel(L("popover.noData"), font: HIGTheme.captionFont(11), color: .tertiaryLabelColor)
+
+    init(maxRows: Int = 15) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        let card = HIGTheme.makeCardView(cornerRadius: 9)
+        addSubview(card)
+        let inner = NSStackView()
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        inner.orientation = .vertical
+        inner.alignment = .leading
+        inner.spacing = 4
+        card.addSubview(inner)
+
+        let rxHdr = HIGTheme.makeLabel("↓", font: HIGTheme.monospacedDigits(10, weight: .semibold), color: .systemGreen, alignment: .right)
+        let txHdr = HIGTheme.makeLabel("↑", font: HIGTheme.monospacedDigits(10, weight: .semibold), color: .systemBlue, alignment: .right)
+        rxHdr.widthAnchor.constraint(equalToConstant: 70).isActive = true
+        txHdr.widthAnchor.constraint(equalToConstant: 70).isActive = true
+        let hdr = NSStackView(views: [
+            HIGTheme.makeLabel(L("net.topProcesses").uppercased(), font: HIGTheme.captionFont(10, weight: .semibold), color: .tertiaryLabelColor),
+            HIGTheme.makeFlexibleSpacer(),
+            rxHdr,
+            txHdr,
+        ])
+        hdr.translatesAutoresizingMaskIntoConstraints = false
+        hdr.orientation = .horizontal
+        hdr.spacing = 6
+        inner.addArrangedSubview(hdr)
+        hdr.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+
+        for _ in 0..<maxRows {
+            let name = HIGTheme.makeLabel("", font: HIGTheme.captionFont(11.5), color: .labelColor)
+            name.lineBreakMode = .byTruncatingTail
+            name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+            let rx = HIGTheme.makeLabel("", font: HIGTheme.monospacedDigits(10.5, weight: .medium), color: .systemGreen, alignment: .right)
+            let tx = HIGTheme.makeLabel("", font: HIGTheme.monospacedDigits(10.5, weight: .medium), color: .systemBlue, alignment: .right)
+            rx.setContentHuggingPriority(.required, for: .horizontal)
+            tx.setContentHuggingPriority(.required, for: .horizontal)
+            rx.setContentCompressionResistancePriority(.required, for: .horizontal)
+            tx.setContentCompressionResistancePriority(.required, for: .horizontal)
+            rx.widthAnchor.constraint(equalToConstant: 70).isActive = true
+            tx.widthAnchor.constraint(equalToConstant: 70).isActive = true
+
+            let row = NSStackView(views: [name, HIGTheme.makeFlexibleSpacer(), rx, tx])
+            row.translatesAutoresizingMaskIntoConstraints = false
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = 6
+            inner.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+            row.isHidden = true
+            rows.append(Row(container: row, name: name, rx: rx, tx: tx))
+        }
+        inner.addArrangedSubview(emptyLabel)
+
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: topAnchor),
+            card.bottomAnchor.constraint(equalTo: bottomAnchor),
+            card.leadingAnchor.constraint(equalTo: leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: trailingAnchor),
+            inner.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
+            inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
+            inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func update(entries: [NetworkProcessEntry], limit: Int = 5, useBits: Bool = false) {
+        let fmt: (Double) -> String = { useBits ? HIGTheme.formatBitsPerSec($0) : HIGTheme.formatBytesPerSec($0, compact: false) }
+        let clampedLimit = max(0, min(rows.count, limit))
+        let shown = Array(entries.prefix(clampedLimit))
+        emptyLabel.isHidden = !shown.isEmpty
+
+        for i in 0..<rows.count {
+            if i < shown.count {
+                let p = shown[i]
+                rows[i].name.stringValue = p.name
+                rows[i].rx.stringValue = fmt(p.rxBytesPerSec)
+                rows[i].tx.stringValue = fmt(p.txBytesPerSec)
+                rows[i].rx.textColor = p.rxBytesPerSec > 0 ? .systemGreen : .tertiaryLabelColor
+                rows[i].tx.textColor = p.txBytesPerSec > 0 ? .systemBlue : .tertiaryLabelColor
+                rows[i].container.toolTip = "↓ \(L("disk.total")): \(HIGTheme.formatBytes(p.totalRxBytes)) · ↑ \(L("disk.total")): \(HIGTheme.formatBytes(p.totalTxBytes))"
+                rows[i].container.isHidden = false
+            } else {
+                rows[i].container.isHidden = true
+            }
+        }
+    }
+}
+
+/// Reusable horizontal progress bar for volume / battery / Bluetooth charge.
+private final class MetricBarView: NSView {
+    var ratio: Double = 0 {
+        didSet { needsDisplay = true }
+    }
+    var fillColor: NSColor = .controlAccentColor {
+        didSet { needsDisplay = true }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: 6).isActive = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let cg = NSGraphicsContext.current?.cgContext else { return }
+        let r = bounds.height / 2
+        cg.setFillColor(NSColor.quaternaryLabelColor.withAlphaComponent(0.28).cgColor)
+        cg.addPath(CGPath(roundedRect: bounds, cornerWidth: r, cornerHeight: r, transform: nil))
+        cg.fillPath()
+
+        let w = max(0, min(1, CGFloat(ratio))) * bounds.width
+        if w > 0.5 {
+            cg.setFillColor(fillColor.cgColor)
+            cg.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: max(bounds.height, w), height: bounds.height), cornerWidth: r, cornerHeight: r, transform: nil))
+            cg.fillPath()
+        }
+    }
+}
+
+// MARK: - 1. CPU Popover
+
+private final class CPUPopoverContentView: BaseModulePopoverView {
+    private let heroLabel = HIGTheme.makeLabel("--", font: HIGTheme.monospacedDigits(28, weight: .semibold))
+    private let subtitleLabel = HIGTheme.makeLabel("", font: HIGTheme.captionFont(11), color: .secondaryLabelColor)
+    private let sparkline = SparklineView()
+    private let coresChart = SparklineView()
+    private let coresSection = NSStackView()
+
+    private let userVal = HIGTheme.makeLabel("--")
+    private let sysVal = HIGTheme.makeLabel("--")
+    private let idleVal = HIGTheme.makeLabel("--")
+    private let loadVal = HIGTheme.makeLabel("--")
+    private let epVal = HIGTheme.makeLabel("--")
+    private let freqVal = HIGTheme.makeLabel("--")
+    private let tempVal = HIGTheme.makeLabel("--")
+    private let powerVal = HIGTheme.makeLabel("--")
+    private let pkgPowerVal = HIGTheme.makeLabel("--")
+    private let sysPowerVal = HIGTheme.makeLabel("--")
+    private let uptimeVal = HIGTheme.makeLabel("--")
+    private let processesCard = TopProcessesCard(mode: .cpu)
+
+    init(actions: StatUIActions) {
+        super.init(module: .cpu, actions: actions)
+
+        let heroRow = NSStackView(views: [heroLabel, HIGTheme.makeFlexibleSpacer(), subtitleLabel])
+        heroRow.translatesAutoresizingMaskIntoConstraints = false
+        heroRow.alignment = .lastBaseline
+        addArrangedFullWidth(heroRow)
+
+        sparkline.mode = .dualLine
+        sparkline.primaryColor = .systemBlue
+        sparkline.secondaryColor = .systemRed
+        sparkline.maxScale = 1.0
+        sparkline.heightAnchor.constraint(equalToConstant: 56).isActive = true
+        sparkline.setAccessibilityLabel("CPU utilization history")
+        let chartCard = makeCardStack(spacing: 4, padding: 8)
+        chartCard.stack.addArrangedSubview(sparkline)
+        sparkline.widthAnchor.constraint(equalTo: chartCard.stack.widthAnchor).isActive = true
+        addArrangedFullWidth(chartCard.card)
+
+        // Core bars
+        coresSection.translatesAutoresizingMaskIntoConstraints = false
+        coresSection.orientation = .vertical
+        coresSection.alignment = .leading
+        coresSection.spacing = 4
+        coresChart.mode = .bar
+        coresChart.primaryColor = .systemBlue
+        coresChart.maxScale = 1.0
+        coresChart.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        coresChart.setAccessibilityLabel(L("cpu.perCore"))
+        let coreCard = makeCardStack(spacing: 4, padding: 8)
+        coreCard.stack.addArrangedSubview(makeSectionHeader(L("cpu.perCore")))
+        coreCard.stack.addArrangedSubview(coresChart)
+        coresChart.widthAnchor.constraint(equalTo: coreCard.stack.widthAnchor).isActive = true
+        coresSection.addArrangedSubview(coreCard.card)
+        coreCard.card.widthAnchor.constraint(equalTo: coresSection.widthAnchor).isActive = true
+        addArrangedFullWidth(coresSection)
+
+        // Stats card
+        let stats = makeCardStack(spacing: 4, padding: 8)
+        let rows = [
+            makeColorKeyValueRow(color: .systemBlue, key: L("cpu.user"), valueLabel: userVal),
+            makeColorKeyValueRow(color: .systemRed, key: L("cpu.system"), valueLabel: sysVal),
+            makeColorKeyValueRow(color: .quaternaryLabelColor, key: L("cpu.idle"), valueLabel: idleVal),
+            makeKeyValueRow(key: L("cpu.load"), valueLabel: loadVal),
+            makeKeyValueRow(key: "\(L("cpu.eCores")) / \(L("cpu.pCores"))", valueLabel: epVal),
+            makeKeyValueRow(key: L("cpu.frequency"), valueLabel: freqVal),
+            makeKeyValueRow(key: L("cpu.temperature"), valueLabel: tempVal),
+            makeKeyValueRow(key: L("cpu.power"), valueLabel: powerVal),
+            makeKeyValueRow(key: L("cpu.packagePower"), valueLabel: pkgPowerVal),
+            makeKeyValueRow(key: L("cpu.systemPower"), valueLabel: sysPowerVal),
+            makeKeyValueRow(key: L("cpu.uptime"), valueLabel: uptimeVal),
+        ]
+        for r in rows {
+            stats.stack.addArrangedSubview(r)
+            r.widthAnchor.constraint(equalTo: stats.stack.widthAnchor).isActive = true
+        }
+        addArrangedFullWidth(stats.card)
+
+        addArrangedFullWidth(processesCard)
+        attachShortcutsFooter()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func update(snapshot: TelemetrySnapshot, store: TelemetrySnapshotStore, config: AppConfig) {
+        super.update(snapshot: snapshot, store: store, config: config)
+        guard let cpu = snapshot.cpu else {
+            subtitleLabel.stringValue = L("popover.noData")
+            return
+        }
+        heroLabel.stringValue = HIGTheme.formatPercent(cpu.totalRatio, decimals: 1)
+        heroLabel.textColor = HIGTheme.utilizationColor(cpu.totalRatio)
+        let coreCount = cpu.coreCount > 0 ? cpu.coreCount : SystemMetadata.activeProcessorCount
+        let topoText = (cpu.eCoreCount > 0 && cpu.pCoreCount > 0) ? " (\(cpu.eCoreCount)E+\(cpu.pCoreCount)P)" : ""
+        let modelPrefix = cpu.modelName.isEmpty ? "" : "\(cpu.modelName) · "
+        subtitleLabel.stringValue = "\(modelPrefix)\(coreCount) \(L("cpu.coresUnit"))\(topoText)"
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+
+        sparkline.primaryValues = TelemetrySeriesHelper.firstSeries(in: store, keys: ["cpu.total", "cpu.user", "cpu"], fallback: Float(cpu.totalRatio))
+        sparkline.secondaryValues = TelemetrySeriesHelper.firstSeries(in: store, keys: ["cpu.system"])
+
+        let hideCores = isSectionHidden("cores", config: config) || cpu.perCore.isEmpty
+        coresSection.isHidden = hideCores
+        if !hideCores {
+            coresChart.primaryValues = cpu.perCore
+        }
+
+        userVal.stringValue = HIGTheme.formatPercent(cpu.userRatio, decimals: 1)
+        sysVal.stringValue = HIGTheme.formatPercent(cpu.systemRatio, decimals: 1)
+        idleVal.stringValue = HIGTheme.formatPercent(cpu.idleRatio, decimals: 1)
+        loadVal.stringValue = String(format: "%.2f · %.2f · %.2f", cpu.load1, cpu.load5, cpu.load15)
+
+        if let e = cpu.eCoreAverage, let p = cpu.pCoreAverage {
+            epVal.stringValue = "\(HIGTheme.formatPercent(e)) / \(HIGTheme.formatPercent(p))"
+            epVal.superview?.isHidden = false
+        } else {
+            epVal.superview?.isHidden = true
+        }
+        if let f = cpu.frequencyMHz {
+            freqVal.stringValue = HIGTheme.formatFrequency(f)
+            freqVal.superview?.isHidden = false
+        } else {
+            freqVal.superview?.isHidden = true
+        }
+        if let t = cpu.temperatureC {
+            tempVal.stringValue = HIGTheme.formatTemp(t)
+            tempVal.textColor = HIGTheme.temperatureColor(t)
+            tempVal.superview?.isHidden = false
+        } else {
+            tempVal.superview?.isHidden = true
+        }
+        if let w = cpu.powerWatts {
+            powerVal.stringValue = HIGTheme.formatWatts(w)
+            powerVal.superview?.isHidden = false
+        } else {
+            powerVal.superview?.isHidden = true
+        }
+        if let pw = cpu.packagePowerWatts {
+            pkgPowerVal.stringValue = HIGTheme.formatWatts(pw)
+            pkgPowerVal.superview?.isHidden = false
+        } else {
+            pkgPowerVal.superview?.isHidden = true
+        }
+        if let sw = cpu.systemPowerWatts, cpu.packagePowerWatts == nil {
+            sysPowerVal.stringValue = HIGTheme.formatWatts(sw)
+            sysPowerVal.superview?.isHidden = false
+        } else {
+            sysPowerVal.superview?.isHidden = true
+        }
+        uptimeVal.stringValue = HIGTheme.formatUptime(cpu.uptimeSeconds)
+
+        let mc = config.module(.cpu)
+        let hideProcs = isSectionHidden("processes", config: config) || mc.topProcessCount <= 0
+        processesCard.isHidden = hideProcs
+        if !hideProcs {
+            processesCard.update(entries: cpu.topProcesses, limit: mc.topProcessCount)
+        }
+    }
+}
+
+// MARK: - 2. GPU Popover
+
+private final class GPUPopoverContentView: BaseModulePopoverView {
+    private let heroLabel = HIGTheme.makeLabel("--", font: HIGTheme.monospacedDigits(28, weight: .semibold))
+    private let gpuNameLabel = HIGTheme.makeLabel("", font: HIGTheme.captionFont(11), color: .secondaryLabelColor)
+    private let sparkline = SparklineView()
+    private let renderVal = HIGTheme.makeLabel("--")
+    private let tilerVal = HIGTheme.makeLabel("--")
+    private let memVal = HIGTheme.makeLabel("--")
+    private let memAllocVal = HIGTheme.makeLabel("--")
+    private let tempVal = HIGTheme.makeLabel("--")
+    private let freqVal = HIGTheme.makeLabel("--")
+    private let powerVal = HIGTheme.makeLabel("--")
+    private let aneVal = HIGTheme.makeLabel("--")
+    private let dramVal = HIGTheme.makeLabel("--")
+    private let pkgVal = HIGTheme.makeLabel("--")
+
+    init(actions: StatUIActions) {
+        super.init(module: .gpu, actions: actions)
+
+        let hero = NSStackView(views: [heroLabel, HIGTheme.makeFlexibleSpacer(), gpuNameLabel])
+        hero.translatesAutoresizingMaskIntoConstraints = false
+        hero.alignment = .lastBaseline
+        addArrangedFullWidth(hero)
+
+        sparkline.mode = .line
+        sparkline.primaryColor = .systemPurple
+        sparkline.maxScale = 1.0
+        sparkline.heightAnchor.constraint(equalToConstant: 56).isActive = true
+        let chartCard = makeCardStack(spacing: 4, padding: 8)
+        chartCard.stack.addArrangedSubview(sparkline)
+        sparkline.widthAnchor.constraint(equalTo: chartCard.stack.widthAnchor).isActive = true
+        addArrangedFullWidth(chartCard.card)
+
+        let stats = makeCardStack(spacing: 4, padding: 8)
+        for row in [
+            makeKeyValueRow(key: L("gpu.render"), valueLabel: renderVal),
+            makeKeyValueRow(key: L("gpu.tiler"), valueLabel: tilerVal),
+            makeKeyValueRow(key: L("gpu.memoryUsed"), valueLabel: memVal),
+            makeKeyValueRow(key: L("gpu.memoryAllocated"), valueLabel: memAllocVal),
+            makeKeyValueRow(key: L("gpu.temperature"), valueLabel: tempVal),
+            makeKeyValueRow(key: L("gpu.frequency"), valueLabel: freqVal),
+            makeKeyValueRow(key: L("gpu.power"), valueLabel: powerVal),
+            makeKeyValueRow(key: L("gpu.anePower"), valueLabel: aneVal),
+            makeKeyValueRow(key: L("gpu.dramPower"), valueLabel: dramVal),
+            makeKeyValueRow(key: L("cpu.packagePower"), valueLabel: pkgVal),
+        ] {
+            stats.stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: stats.stack.widthAnchor).isActive = true
+        }
+        addArrangedFullWidth(stats.card)
+        attachShortcutsFooter()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func update(snapshot: TelemetrySnapshot, store: TelemetrySnapshotStore, config: AppConfig) {
+        super.update(snapshot: snapshot, store: store, config: config)
+        guard let gpu = snapshot.gpu else {
+            gpuNameLabel.stringValue = L("popover.noData")
+            return
+        }
+        heroLabel.stringValue = HIGTheme.formatPercent(gpu.utilizationRatio, decimals: 1)
+        if let c = gpu.coreCount, c > 0 {
+            gpuNameLabel.stringValue = "\(gpu.name) · \(c) \(L("cpu.coresUnit"))"
+        } else {
+            gpuNameLabel.stringValue = gpu.name
+        }
+        sparkline.primaryValues = TelemetrySeriesHelper.firstSeries(in: store, keys: ["gpu.utilization", "gpu.util", "gpu"], fallback: Float(gpu.utilizationRatio))
+        renderVal.stringValue = HIGTheme.formatPercent(gpu.renderRatio, decimals: 1)
+        tilerVal.stringValue = HIGTheme.formatPercent(gpu.tilerRatio, decimals: 1)
+        if gpu.memoryUsedBytes > 0 {
+            memVal.stringValue = HIGTheme.formatBytes(gpu.memoryUsedBytes)
+            memVal.superview?.isHidden = false
+        } else {
+            memVal.superview?.isHidden = true
+        }
+        if gpu.memoryTotalBytes > 0 {
+            memAllocVal.stringValue = HIGTheme.formatBytes(gpu.memoryTotalBytes)
+            memAllocVal.superview?.isHidden = false
+        } else {
+            memAllocVal.superview?.isHidden = true
+        }
+        if let t = gpu.temperatureC {
+            tempVal.stringValue = HIGTheme.formatTemp(t)
+            tempVal.textColor = HIGTheme.temperatureColor(t)
+            tempVal.superview?.isHidden = false
+        } else {
+            tempVal.superview?.isHidden = true
+        }
+        if let f = gpu.frequencyMHz {
+            freqVal.stringValue = HIGTheme.formatFrequency(f)
+            freqVal.superview?.isHidden = false
+        } else {
+            freqVal.superview?.isHidden = true
+        }
+        if let p = gpu.powerWatts {
+            powerVal.stringValue = HIGTheme.formatWatts(p)
+            powerVal.superview?.isHidden = false
+        } else {
+            powerVal.superview?.isHidden = true
+        }
+        if let a = gpu.anePowerWatts {
+            aneVal.stringValue = HIGTheme.formatWatts(a)
+            aneVal.superview?.isHidden = false
+        } else {
+            aneVal.superview?.isHidden = true
+        }
+        if let d = gpu.dramPowerWatts {
+            dramVal.stringValue = HIGTheme.formatWatts(d)
+            dramVal.superview?.isHidden = false
+        } else {
+            dramVal.superview?.isHidden = true
+        }
+        if let pk = gpu.packagePowerWatts {
+            pkgVal.stringValue = HIGTheme.formatWatts(pk)
+            pkgVal.superview?.isHidden = false
+        } else {
+            pkgVal.superview?.isHidden = true
+        }
+    }
+}
+
+// MARK: - 3. RAM Popover
+
+private final class RAMPopoverContentView: BaseModulePopoverView {
+    private let donut = SparklineView()
+    private let pressureBadge = HIGTheme.makeLabel("--", font: HIGTheme.captionFont(11, weight: .semibold))
+    private let usedSummary = HIGTheme.makeLabel("--", font: HIGTheme.monospacedDigits(12, weight: .medium))
+    private let appVal = HIGTheme.makeLabel("--")
+    private let wiredVal = HIGTheme.makeLabel("--")
+    private let compressedVal = HIGTheme.makeLabel("--")
+    private let cacheVal = HIGTheme.makeLabel("--")
+    private let activeVal = HIGTheme.makeLabel("--")
+    private let inactiveVal = HIGTheme.makeLabel("--")
+    private let purgeableVal = HIGTheme.makeLabel("--")
+    private let freeVal = HIGTheme.makeLabel("--")
+    private let swapVal = HIGTheme.makeLabel("--")
+    private let pagingVal = HIGTheme.makeLabel("--")
+    private let sparkline = SparklineView()
+    private let historyCard: NSView
+    private let processesCard = TopProcessesCard(mode: .ram)
+
+    init(actions: StatUIActions) {
+        let hCard = HIGTheme.makeCardView(cornerRadius: 9)
+        self.historyCard = hCard
+        super.init(module: .ram, actions: actions)
+
+        donut.mode = .pie
+        NSLayoutConstraint.activate([
+            donut.widthAnchor.constraint(equalToConstant: 88),
+            donut.heightAnchor.constraint(equalToConstant: 88),
+        ])
+
+        let summaryCol = NSStackView(views: [
+            usedSummary,
+            makeKeyValueRow(key: L("ram.pressure"), valueLabel: pressureBadge),
+        ])
+        summaryCol.translatesAutoresizingMaskIntoConstraints = false
+        summaryCol.orientation = .vertical
+        summaryCol.alignment = .leading
+        summaryCol.spacing = 6
+
+        let topCard = makeCardStack(spacing: 6, padding: 10)
+        let topRow = NSStackView(views: [donut, summaryCol])
+        topRow.translatesAutoresizingMaskIntoConstraints = false
+        topRow.orientation = .horizontal
+        topRow.alignment = .centerY
+        topRow.spacing = 14
+        topCard.stack.addArrangedSubview(topRow)
+        topRow.widthAnchor.constraint(equalTo: topCard.stack.widthAnchor).isActive = true
+        summaryCol.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+        addArrangedFullWidth(topCard.card)
+
+        sparkline.mode = .line
+        sparkline.primaryColor = .systemTeal
+        sparkline.maxScale = 1.0
+        sparkline.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        let hInner = NSStackView()
+        hInner.translatesAutoresizingMaskIntoConstraints = false
+        hInner.orientation = .vertical
+        hInner.alignment = .leading
+        hInner.spacing = 4
+        hInner.addArrangedSubview(sparkline)
+        historyCard.addSubview(hInner)
+        sparkline.widthAnchor.constraint(equalTo: hInner.widthAnchor).isActive = true
+        NSLayoutConstraint.activate([
+            hInner.topAnchor.constraint(equalTo: hCard.topAnchor, constant: 8),
+            hInner.bottomAnchor.constraint(equalTo: hCard.bottomAnchor, constant: -8),
+            hInner.leadingAnchor.constraint(equalTo: hCard.leadingAnchor, constant: 8),
+            hInner.trailingAnchor.constraint(equalTo: hCard.trailingAnchor, constant: -8),
+        ])
+        addArrangedFullWidth(historyCard)
+
+        let stats = makeCardStack(spacing: 4, padding: 8)
+        for row in [
+            makeColorKeyValueRow(color: .systemBlue, key: L("ram.app"), valueLabel: appVal),
+            makeColorKeyValueRow(color: .systemOrange, key: L("ram.wired"), valueLabel: wiredVal),
+            makeColorKeyValueRow(color: .systemPurple, key: L("ram.compressed"), valueLabel: compressedVal),
+            makeColorKeyValueRow(color: .systemTeal, key: L("ram.cache"), valueLabel: cacheVal),
+            makeColorKeyValueRow(color: .quaternaryLabelColor, key: L("ram.free"), valueLabel: freeVal),
+            makeKeyValueRow(key: L("ram.active"), valueLabel: activeVal),
+            makeKeyValueRow(key: L("ram.inactive"), valueLabel: inactiveVal),
+            makeKeyValueRow(key: L("ram.purgeable"), valueLabel: purgeableVal),
+            makeKeyValueRow(key: L("ram.swap"), valueLabel: swapVal),
+            makeKeyValueRow(key: L("ram.paging"), valueLabel: pagingVal),
+        ] {
+            stats.stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: stats.stack.widthAnchor).isActive = true
+        }
+        addArrangedFullWidth(stats.card)
+        addArrangedFullWidth(processesCard)
+        attachShortcutsFooter()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func update(snapshot: TelemetrySnapshot, store: TelemetrySnapshotStore, config: AppConfig) {
+        super.update(snapshot: snapshot, store: store, config: config)
+        guard let ram = snapshot.ram else { return }
+        let total = Double(max(1, ram.totalBytes))
+        donut.pieSlices = [
+            .init(value: Double(ram.appBytes) / total, color: .systemBlue),
+            .init(value: Double(ram.wiredBytes) / total, color: .systemOrange),
+            .init(value: Double(ram.compressedBytes) / total, color: .systemPurple),
+            .init(value: Double(ram.cacheBytes) / total, color: .systemTeal),
+        ]
+        donut.centerText = HIGTheme.formatPercent(ram.usedRatio)
+        usedSummary.stringValue = "\(HIGTheme.formatBytes(ram.usedBytes)) / \(HIGTheme.formatBytes(ram.totalBytes))"
+        pressureBadge.stringValue = L("ram.pressure.\(ram.pressureLevel.rawValue)")
+        pressureBadge.textColor = HIGTheme.pressureColor(ram.pressureLevel)
+
+        appVal.stringValue = HIGTheme.formatBytes(ram.appBytes)
+        wiredVal.stringValue = HIGTheme.formatBytes(ram.wiredBytes)
+        compressedVal.stringValue = HIGTheme.formatBytes(ram.compressedBytes)
+        cacheVal.stringValue = HIGTheme.formatBytes(ram.cacheBytes)
+        activeVal.stringValue = HIGTheme.formatBytes(ram.activeBytes)
+        inactiveVal.stringValue = HIGTheme.formatBytes(ram.inactiveBytes)
+        purgeableVal.stringValue = HIGTheme.formatBytes(ram.purgeableBytes)
+        freeVal.stringValue = HIGTheme.formatBytes(ram.freeBytes)
+        swapVal.stringValue = ram.swapTotalBytes > 0
+            ? "\(HIGTheme.formatBytes(ram.swapUsedBytes)) / \(HIGTheme.formatBytes(ram.swapTotalBytes))"
+            : HIGTheme.formatBytes(ram.swapUsedBytes)
+        if ram.pageIns > 0 || ram.pageOuts > 0 {
+            pagingVal.stringValue = "\(ram.pageIns) / \(ram.pageOuts)"
+            pagingVal.superview?.isHidden = false
+        } else {
+            pagingVal.superview?.isHidden = true
+        }
+
+        let hideHistory = isSectionHidden("history", config: config)
+        historyCard.isHidden = hideHistory
+        if !hideHistory {
+            sparkline.primaryValues = TelemetrySeriesHelper.firstSeries(in: store, keys: ["ram.used", "ram"], fallback: Float(ram.usedRatio))
+        }
+
+        let mc = config.module(.ram)
+        let hideProcs = isSectionHidden("processes", config: config) || mc.topProcessCount <= 0
+        processesCard.isHidden = hideProcs
+        if !hideProcs {
+            processesCard.update(entries: ram.topProcesses, limit: mc.topProcessCount)
+        }
+    }
+}
+
+// MARK: - 4. Disk Popover
+
+private final class DiskPopoverContentView: BaseModulePopoverView {
+    private let readVal = HIGTheme.makeLabel("--", font: HIGTheme.monospacedDigits(13, weight: .semibold), color: .systemBlue)
+    private let writeVal = HIGTheme.makeLabel("--", font: HIGTheme.monospacedDigits(13, weight: .semibold), color: .systemOrange)
+    private let readSub = HIGTheme.makeLabel("", font: HIGTheme.monospacedDigits(9.5), color: .tertiaryLabelColor)
+    private let writeSub = HIGTheme.makeLabel("", font: HIGTheme.monospacedDigits(9.5), color: .tertiaryLabelColor)
+    private let sparkline = SparklineView()
+    private let volumesStack = NSStackView()
+    private let smartCard: NSView
+    private let smartTempVal = HIGTheme.makeLabel("--")
+    private let smartHealthVal = HIGTheme.makeLabel("--")
+    private let smartCyclesVal = HIGTheme.makeLabel("--")
+    private let smartHoursVal = HIGTheme.makeLabel("--")
+    private let smartSpareVal = HIGTheme.makeLabel("--")
+    private let smartReadVal = HIGTheme.makeLabel("--")
+    private let smartWrittenVal = HIGTheme.makeLabel("--")
+    private let processesCard = TopProcessesCard(mode: .disk)
+
+    init(actions: StatUIActions) {
+        let sCard = HIGTheme.makeCardView(cornerRadius: 9)
+        self.smartCard = sCard
+        super.init(module: .disk, actions: actions)
+
+        let ioRow = NSStackView(views: [
+            makeIOReadout(title: L("disk.read"), label: readVal, sub: readSub, align: .leading),
+            HIGTheme.makeFlexibleSpacer(),
+            makeIOReadout(title: L("disk.write"), label: writeVal, sub: writeSub, align: .trailing),
+        ])
+        ioRow.translatesAutoresizingMaskIntoConstraints = false
+        addArrangedFullWidth(ioRow)
+
+        sparkline.mode = .dualLine
+        sparkline.primaryColor = .systemBlue
+        sparkline.secondaryColor = .systemOrange
+        sparkline.heightAnchor.constraint(equalToConstant: 52).isActive = true
+        let ioCard = makeCardStack(spacing: 4, padding: 8)
+        ioCard.stack.addArrangedSubview(sparkline)
+        sparkline.widthAnchor.constraint(equalTo: ioCard.stack.widthAnchor).isActive = true
+        addArrangedFullWidth(ioCard.card)
+
+        let volCard = makeCardStack(spacing: 6, padding: 8)
+        volCard.stack.addArrangedSubview(makeSectionHeader(L("disk.volumes")))
+        volumesStack.translatesAutoresizingMaskIntoConstraints = false
+        volumesStack.orientation = .vertical
+        volumesStack.alignment = .leading
+        volumesStack.spacing = 6
+        volCard.stack.addArrangedSubview(volumesStack)
+        volumesStack.widthAnchor.constraint(equalTo: volCard.stack.widthAnchor).isActive = true
+        addArrangedFullWidth(volCard.card)
+
+        let sInner = NSStackView()
+        sInner.translatesAutoresizingMaskIntoConstraints = false
+        sInner.orientation = .vertical
+        sInner.alignment = .leading
+        sInner.spacing = 4
+        sInner.addArrangedSubview(makeSectionHeader("SMART"))
+        for row in [
+            makeKeyValueRow(key: L("disk.smartTemp"), valueLabel: smartTempVal),
+            makeKeyValueRow(key: L("disk.health"), valueLabel: smartHealthVal),
+            makeKeyValueRow(key: L("disk.powerCycles"), valueLabel: smartCyclesVal),
+            makeKeyValueRow(key: L("disk.powerOnHours"), valueLabel: smartHoursVal),
+            makeKeyValueRow(key: L("disk.availableSpare"), valueLabel: smartSpareVal),
+            makeKeyValueRow(key: L("disk.smartRead"), valueLabel: smartReadVal),
+            makeKeyValueRow(key: L("disk.smartWritten"), valueLabel: smartWrittenVal),
+        ] {
+            sInner.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: sInner.widthAnchor).isActive = true
+        }
+        smartCard.addSubview(sInner)
+        NSLayoutConstraint.activate([
+            sInner.topAnchor.constraint(equalTo: smartCard.topAnchor, constant: 8),
+            sInner.bottomAnchor.constraint(equalTo: smartCard.bottomAnchor, constant: -8),
+            sInner.leadingAnchor.constraint(equalTo: smartCard.leadingAnchor, constant: 8),
+            sInner.trailingAnchor.constraint(equalTo: smartCard.trailingAnchor, constant: -8),
+        ])
+        addArrangedFullWidth(smartCard)
+
+        addArrangedFullWidth(processesCard)
+        attachShortcutsFooter()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func makeIOReadout(title: String, label: NSTextField, sub: NSTextField, align: NSLayoutConstraint.Attribute) -> NSStackView {
+        let s = NSStackView(views: [HIGTheme.makeLabel(title, font: HIGTheme.captionFont(10.5), color: .secondaryLabelColor), label, sub])
+        s.orientation = .vertical
+        s.alignment = align
+        s.spacing = 1
+        return s
+    }
+
+    override func update(snapshot: TelemetrySnapshot, store: TelemetrySnapshotStore, config: AppConfig) {
+        super.update(snapshot: snapshot, store: store, config: config)
+        guard let disk = snapshot.disk else { return }
+
+        readVal.stringValue = HIGTheme.formatBytesPerSec(disk.readBytesPerSec)
+        writeVal.stringValue = HIGTheme.formatBytesPerSec(disk.writeBytesPerSec)
+        let rTotal = HIGTheme.formatBytes(disk.totalReadBytes)
+        let wTotal = HIGTheme.formatBytes(disk.totalWriteBytes)
+        readSub.stringValue = "\(L("disk.total")): \(rTotal)" + (disk.readIOPS >= 1 ? " · \(Int(disk.readIOPS)) IOPS" : "")
+        writeSub.stringValue = "\(L("disk.total")): \(wTotal)" + (disk.writeIOPS >= 1 ? " · \(Int(disk.writeIOPS)) IOPS" : "")
+        sparkline.primaryValues = TelemetrySeriesHelper.firstSeries(in: store, keys: ["disk.read"], fallback: Float(disk.readBytesPerSec))
+        sparkline.secondaryValues = TelemetrySeriesHelper.firstSeries(in: store, keys: ["disk.write"], fallback: Float(disk.writeBytesPerSec))
+
+        for v in volumesStack.arrangedSubviews {
+            volumesStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        for vol in disk.volumes.prefix(6) {
+            let name = vol.isExternal ? "\(vol.name) (\(L("disk.external")))" : vol.name
+            var rightText = "\(HIGTheme.formatBytes(vol.usedBytes)) / \(HIGTheme.formatBytes(vol.totalBytes))"
+            if let smart = vol.smartTemperatureC {
+                rightText += " · \(HIGTheme.formatTemp(smart))"
+            }
+            let header = NSStackView(views: [
+                HIGTheme.makeLabel(name, font: HIGTheme.captionFont(11.5, weight: .medium)),
+                HIGTheme.makeFlexibleSpacer(),
+                HIGTheme.makeLabel(rightText, font: HIGTheme.monospacedDigits(10.5), color: .secondaryLabelColor, alignment: .right),
+            ])
+            header.translatesAutoresizingMaskIntoConstraints = false
+            let bar = MetricBarView()
+            bar.ratio = vol.usedRatio
+            bar.fillColor = HIGTheme.utilizationColor(vol.usedRatio)
+            volumesStack.addArrangedSubview(header)
+            header.widthAnchor.constraint(equalTo: volumesStack.widthAnchor).isActive = true
+            volumesStack.addArrangedSubview(bar)
+            bar.widthAnchor.constraint(equalTo: volumesStack.widthAnchor).isActive = true
+
+            var metaParts: [String] = []
+            if let fs = vol.fileSystem, !fs.isEmpty { metaParts.append(fs) }
+            if let conn = vol.connectionType, !conn.isEmpty { metaParts.append(conn) }
+            metaParts.append("\(L("disk.free")): \(HIGTheme.formatBytes(vol.freeBytes))")
+            let metaLbl = HIGTheme.makeLabel(metaParts.joined(separator: " · "), font: HIGTheme.captionFont(9.5), color: .tertiaryLabelColor)
+            volumesStack.addArrangedSubview(metaLbl)
+        }
+
+        let firstTemp = disk.smartTemperatures.values.first
+        let hasSMART = (firstTemp != nil || disk.smartHealthPercent != nil || disk.smartPowerCycles != nil || disk.smartPowerOnHours != nil || disk.smartAvailableSparePercent != nil || disk.smartTotalReadBytes != nil || disk.smartTotalWrittenBytes != nil)
+        smartCard.isHidden = !hasSMART
+        if hasSMART {
+            if let t = firstTemp {
+                smartTempVal.stringValue = HIGTheme.formatTemp(t)
+                smartTempVal.textColor = HIGTheme.temperatureColor(t)
+                smartTempVal.superview?.isHidden = false
+            } else {
+                smartTempVal.superview?.isHidden = true
+            }
+            if let h = disk.smartHealthPercent {
+                smartHealthVal.stringValue = "\(h)%"
+                smartHealthVal.textColor = h >= 80 ? .systemGreen : (h >= 50 ? .systemOrange : .systemRed)
+                smartHealthVal.superview?.isHidden = false
+            } else {
+                smartHealthVal.superview?.isHidden = true
+            }
+            if let pc = disk.smartPowerCycles {
+                smartCyclesVal.stringValue = "\(pc)"
+                smartCyclesVal.superview?.isHidden = false
+            } else {
+                smartCyclesVal.superview?.isHidden = true
+            }
+            if let poh = disk.smartPowerOnHours {
+                smartHoursVal.stringValue = "\(poh) h"
+                smartHoursVal.superview?.isHidden = false
+            } else {
+                smartHoursVal.superview?.isHidden = true
+            }
+            if let sp = disk.smartAvailableSparePercent {
+                smartSpareVal.stringValue = "\(sp)%"
+                smartSpareVal.superview?.isHidden = false
+            } else {
+                smartSpareVal.superview?.isHidden = true
+            }
+            if let rb = disk.smartTotalReadBytes {
+                smartReadVal.stringValue = HIGTheme.formatBytes(rb)
+                smartReadVal.superview?.isHidden = false
+            } else {
+                smartReadVal.superview?.isHidden = true
+            }
+            if let wb = disk.smartTotalWrittenBytes {
+                smartWrittenVal.stringValue = HIGTheme.formatBytes(wb)
+                smartWrittenVal.superview?.isHidden = false
+            } else {
+                smartWrittenVal.superview?.isHidden = true
+            }
+        }
+
+        let mc = config.module(.disk)
+        let hideProcs = isSectionHidden("processes", config: config) || mc.topProcessCount <= 0
+        processesCard.isHidden = hideProcs
+        if !hideProcs {
+            processesCard.update(entries: disk.topProcesses, limit: mc.topProcessCount)
+        }
+    }
+}
+
+// MARK: - 5. Network Popover
+
+private final class NetPopoverContentView: BaseModulePopoverView {
+    private let rxLabel = HIGTheme.makeLabel("--", font: HIGTheme.monospacedDigits(14, weight: .semibold), color: .systemGreen)
+    private let txLabel = HIGTheme.makeLabel("--", font: HIGTheme.monospacedDigits(14, weight: .semibold), color: .systemBlue)
+    private let rxPeakLabel = HIGTheme.makeLabel("", font: HIGTheme.monospacedDigits(9.5), color: .tertiaryLabelColor)
+    private let txPeakLabel = HIGTheme.makeLabel("", font: HIGTheme.monospacedDigits(9.5), color: .tertiaryLabelColor)
+    private let sparkline = SparklineView()
+
+    // Traffic & Connectivity
+    private let totalRxVal = HIGTheme.makeLabel("--")
+    private let totalTxVal = HIGTheme.makeLabel("--")
+    private let statusVal = HIGTheme.makeLabel("--")
+    private let reachVal = HIGTheme.makeLabel("--")
+    private let latencyVal = HIGTheme.makeLabel("--")
+    private let jitterVal = HIGTheme.makeLabel("--")
+    private let resetTrafficButton = NSButton()
+
+    // Interface & Wi-Fi
+    private let ifaceVal = HIGTheme.makeLabel("--")
+    private let macVal = HIGTheme.makeLabel("--")
+    private let ssidVal = HIGTheme.makeLabel("--")
+    private let locationPermButton = NSButton()
+    private let standardVal = HIGTheme.makeLabel("--")
+    private let channelVal = HIGTheme.makeLabel("--")
+    private let signalVal = HIGTheme.makeLabel("--")
+    private let securityVal = HIGTheme.makeLabel("--")
+    private let linkVal = HIGTheme.makeLabel("--")
+    private let gatewayVal = HIGTheme.makeLabel("--")
+    private let dnsVal = HIGTheme.makeLabel("--")
+
+    // Addresses
+    private let ipv4Val = HIGTheme.makeLabel("--")
+    private let ipv6Val = HIGTheme.makeLabel("--")
+    private let publicIPv4Val = HIGTheme.makeLabel("--")
+    private let publicIPv6Val = HIGTheme.makeLabel("--")
+    private let copyIPButton = NSButton()
+    private let refreshIPButton = NSButton()
+    private var currentIPv4: String?
+    private let netProcessesCard = NetTopProcessesCard()
+
+    init(actions: StatUIActions) {
+        super.init(module: .net, actions: actions)
+
+        let rxCol = NSStackView(views: [HIGTheme.makeLabel("↓ " + L("net.download"), font: HIGTheme.captionFont(10.5), color: .secondaryLabelColor), rxLabel, rxPeakLabel])
+        rxCol.orientation = .vertical
+        rxCol.alignment = .leading
+        rxCol.spacing = 1
+        let txCol = NSStackView(views: [HIGTheme.makeLabel("↑ " + L("net.upload"), font: HIGTheme.captionFont(10.5), color: .secondaryLabelColor), txLabel, txPeakLabel])
+        txCol.orientation = .vertical
+        txCol.alignment = .trailing
+        txCol.spacing = 1
+        let speedRow = NSStackView(views: [rxCol, HIGTheme.makeFlexibleSpacer(), txCol])
+        speedRow.translatesAutoresizingMaskIntoConstraints = false
+        addArrangedFullWidth(speedRow)
+
+        sparkline.mode = .dualLine
+        sparkline.primaryColor = .systemGreen
+        sparkline.secondaryColor = .systemBlue
+        sparkline.heightAnchor.constraint(equalToConstant: 56).isActive = true
+        let chartCard = makeCardStack(spacing: 4, padding: 8)
+        chartCard.stack.addArrangedSubview(sparkline)
+        sparkline.widthAnchor.constraint(equalTo: chartCard.stack.widthAnchor).isActive = true
+        addArrangedFullWidth(chartCard.card)
+
+        // Card 1: Traffic & Connectivity
+        let connCard = makeCardStack(spacing: 4, padding: 8)
+        resetTrafficButton.translatesAutoresizingMaskIntoConstraints = false
+        resetTrafficButton.isBordered = false
+        resetTrafficButton.image = HIGTheme.symbol("arrow.counterclockwise", size: 10.5, weight: .medium, color: .secondaryLabelColor)
+        resetTrafficButton.toolTip = L("net.resetTraffic")
+        resetTrafficButton.target = self
+        resetTrafficButton.action = #selector(resetTraffic)
+        resetTrafficButton.setAccessibilityLabel(L("net.resetTraffic"))
+        let connHdr = NSStackView(views: [makeSectionHeader(L("net.connectivity")), HIGTheme.makeFlexibleSpacer(), resetTrafficButton])
+        connHdr.translatesAutoresizingMaskIntoConstraints = false
+        connCard.stack.addArrangedSubview(connHdr)
+        connHdr.widthAnchor.constraint(equalTo: connCard.stack.widthAnchor).isActive = true
+        for row in [
+            makeColorKeyValueRow(color: .systemGreen, key: L("net.totalRx"), valueLabel: totalRxVal),
+            makeColorKeyValueRow(color: .systemBlue, key: L("net.totalTx"), valueLabel: totalTxVal),
+            makeKeyValueRow(key: L("net.status"), valueLabel: statusVal),
+            makeKeyValueRow(key: L("net.internet"), valueLabel: reachVal),
+            makeKeyValueRow(key: L("net.latency"), valueLabel: latencyVal),
+            makeKeyValueRow(key: L("net.jitter"), valueLabel: jitterVal),
+        ] {
+            connCard.stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: connCard.stack.widthAnchor).isActive = true
+        }
+        addArrangedFullWidth(connCard.card)
+
+        // Card 2: Interface & Wi-Fi
+        let ifaceCard = makeCardStack(spacing: 4, padding: 8)
+        ifaceCard.stack.addArrangedSubview(makeSectionHeader(L("net.interface")))
+        dnsVal.maximumNumberOfLines = 3
+        dnsVal.lineBreakMode = .byWordWrapping
+        for row in [
+            makeKeyValueRow(key: L("net.interface"), valueLabel: ifaceVal),
+            makeKeyValueRow(key: L("net.mac"), valueLabel: macVal),
+            makeKeyValueRow(key: L("net.ssid"), valueLabel: ssidVal),
+            makeKeyValueRow(key: L("net.standard"), valueLabel: standardVal),
+            makeKeyValueRow(key: L("net.channel"), valueLabel: channelVal),
+            makeKeyValueRow(key: L("net.signal"), valueLabel: signalVal),
+            makeKeyValueRow(key: L("net.security"), valueLabel: securityVal),
+            makeKeyValueRow(key: L("net.linkSpeed"), valueLabel: linkVal),
+            makeKeyValueRow(key: L("net.gateway"), valueLabel: gatewayVal),
+            makeKeyValueRow(key: L("net.dns"), valueLabel: dnsVal),
+        ] {
+            ifaceCard.stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: ifaceCard.stack.widthAnchor).isActive = true
+        }
+        locationPermButton.translatesAutoresizingMaskIntoConstraints = false
+        locationPermButton.title = L("net.locationPermission")
+        locationPermButton.bezelStyle = .inline
+        locationPermButton.controlSize = .small
+        locationPermButton.target = self
+        locationPermButton.action = #selector(openLocationSettings)
+        locationPermButton.isHidden = true
+        ifaceCard.stack.addArrangedSubview(locationPermButton)
+        addArrangedFullWidth(ifaceCard.card)
+
+        // Card 3: Addresses
+        let addrCard = makeCardStack(spacing: 4, padding: 8)
+        refreshIPButton.translatesAutoresizingMaskIntoConstraints = false
+        refreshIPButton.isBordered = false
+        refreshIPButton.image = HIGTheme.symbol("arrow.clockwise", size: 10.5, weight: .medium, color: .secondaryLabelColor)
+        refreshIPButton.toolTip = L("net.refreshPublicIP")
+        refreshIPButton.target = self
+        refreshIPButton.action = #selector(refreshPublicIP)
+        refreshIPButton.setAccessibilityLabel(L("net.refreshPublicIP"))
+        let addrHdr = NSStackView(views: [makeSectionHeader(L("net.addresses")), HIGTheme.makeFlexibleSpacer(), refreshIPButton])
+        addrHdr.translatesAutoresizingMaskIntoConstraints = false
+        addrCard.stack.addArrangedSubview(addrHdr)
+        addrHdr.widthAnchor.constraint(equalTo: addrCard.stack.widthAnchor).isActive = true
+        ipv6Val.lineBreakMode = .byTruncatingMiddle
+        publicIPv6Val.lineBreakMode = .byTruncatingMiddle
+        for row in [
+            makeKeyValueRow(key: L("net.ipv4"), valueLabel: ipv4Val),
+            makeKeyValueRow(key: L("net.ipv6"), valueLabel: ipv6Val),
+            makeKeyValueRow(key: L("net.publicIPv4"), valueLabel: publicIPv4Val),
+            makeKeyValueRow(key: L("net.publicIPv6"), valueLabel: publicIPv6Val),
+        ] {
+            addrCard.stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: addrCard.stack.widthAnchor).isActive = true
+        }
+        copyIPButton.translatesAutoresizingMaskIntoConstraints = false
+        copyIPButton.title = L("net.copyIP")
+        copyIPButton.bezelStyle = .inline
+        copyIPButton.controlSize = .small
+        copyIPButton.target = self
+        copyIPButton.action = #selector(copyIP)
+        copyIPButton.setAccessibilityLabel(L("net.copyIP"))
+        addrCard.stack.addArrangedSubview(copyIPButton)
+        addArrangedFullWidth(addrCard.card)
+
+        addArrangedFullWidth(netProcessesCard)
+        attachShortcutsFooter()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func resetTraffic() {
+        actions.onResetNetworkTotals?()
+    }
+
+    @objc private func refreshPublicIP() {
+        publicIPv4Val.stringValue = "…"
+        actions.onRefreshPublicIP?()
+    }
+
+    @objc private func openLocationSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func copyIP() {
+        guard let ip = currentIPv4, !ip.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(ip, forType: .string)
+        copyIPButton.title = L("net.copied")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            self?.copyIPButton.title = L("net.copyIP")
+        }
+    }
+
+    override func update(snapshot: TelemetrySnapshot, store: TelemetrySnapshotStore, config: AppConfig) {
+        super.update(snapshot: snapshot, store: store, config: config)
+        guard let net = snapshot.net else { return }
+        let useBits = config.module(.net).netUseBits
+        let fmt: (Double) -> String = { useBits ? HIGTheme.formatBitsPerSec($0) : HIGTheme.formatBytesPerSec($0) }
+        rxLabel.stringValue = fmt(net.rxBytesPerSec)
+        txLabel.stringValue = fmt(net.txBytesPerSec)
+        rxPeakLabel.stringValue = net.peakRxBytesPerSec > 0 ? "\(L("net.peak")): \(fmt(net.peakRxBytesPerSec))" : ""
+        txPeakLabel.stringValue = net.peakTxBytesPerSec > 0 ? "\(L("net.peak")): \(fmt(net.peakTxBytesPerSec))" : ""
+        sparkline.primaryValues = TelemetrySeriesHelper.firstSeries(in: store, keys: ["net.rx"], fallback: Float(net.rxBytesPerSec))
+        sparkline.secondaryValues = TelemetrySeriesHelper.firstSeries(in: store, keys: ["net.tx"], fallback: Float(net.txBytesPerSec))
+
+        totalRxVal.stringValue = HIGTheme.formatBytes(net.totalRxBytes)
+        totalTxVal.stringValue = HIGTheme.formatBytes(net.totalTxBytes)
+
+        var statusText = net.isUp ? L("net.up") : L("net.down")
+        if net.vpnActive { statusText += " · \(L("net.vpn"))" }
+        statusVal.stringValue = statusText
+        statusVal.textColor = net.isUp ? .systemGreen : .systemRed
+
+        if let reach = net.internetReachable {
+            reachVal.stringValue = reach ? L("net.reachable") : L("net.unreachable")
+            reachVal.textColor = reach ? .systemGreen : .systemRed
+            reachVal.superview?.isHidden = false
+        } else {
+            reachVal.superview?.isHidden = true
+        }
+        if let lat = net.latencyMs {
+            latencyVal.stringValue = String(format: "%.1f ms", lat)
+            latencyVal.textColor = lat < 60 ? .systemGreen : (lat < 150 ? .systemOrange : .systemRed)
+            latencyVal.superview?.isHidden = false
+        } else {
+            latencyVal.superview?.isHidden = true
+        }
+        if let jit = net.jitterMs {
+            jitterVal.stringValue = String(format: "%.1f ms", jit)
+            jitterVal.superview?.isHidden = false
+        } else {
+            jitterVal.superview?.isHidden = true
+        }
+
+        let namePart = net.displayName.isEmpty ? net.interfaceName : "\(net.displayName) (\(net.interfaceName))"
+        if let ct = net.connectionType, !ct.isEmpty, !namePart.localizedCaseInsensitiveContains(ct) {
+            ifaceVal.stringValue = "\(ct) · \(namePart)"
+        } else {
+            ifaceVal.stringValue = namePart
+        }
+        if let mac = net.macAddress, !mac.isEmpty {
+            macVal.stringValue = mac
+            macVal.superview?.isHidden = false
+        } else {
+            macVal.superview?.isHidden = true
+        }
+        if let ssid = net.ssid, !ssid.isEmpty {
+            ssidVal.stringValue = ssid
+            ssidVal.superview?.isHidden = false
+            locationPermButton.isHidden = true
+        } else if net.isWiFi {
+            ssidVal.stringValue = L("net.ssidUnavailable")
+            ssidVal.superview?.isHidden = false
+            locationPermButton.isHidden = false
+        } else {
+            ssidVal.superview?.isHidden = true
+            locationPermButton.isHidden = true
+        }
+        if let std = net.wifiStandard, !std.isEmpty {
+            standardVal.stringValue = std
+            standardVal.superview?.isHidden = false
+        } else {
+            standardVal.superview?.isHidden = true
+        }
+        if let ch = net.wifiChannel, !ch.isEmpty {
+            channelVal.stringValue = ch
+            channelVal.superview?.isHidden = false
+        } else {
+            channelVal.superview?.isHidden = true
+        }
+        if let rssi = net.wifiRSSI {
+            if let noise = net.wifiNoise {
+                signalVal.stringValue = "\(rssi) dBm / \(noise) dBm"
+            } else {
+                signalVal.stringValue = "\(rssi) dBm"
+            }
+            signalVal.textColor = rssi >= -60 ? .systemGreen : (rssi >= -75 ? .systemOrange : .systemRed)
+            signalVal.superview?.isHidden = false
+        } else {
+            signalVal.superview?.isHidden = true
+        }
+        if let sec = net.wifiSecurity, !sec.isEmpty {
+            securityVal.stringValue = net.wifiCountryCode.map { "\(sec) · \($0)" } ?? sec
+            securityVal.superview?.isHidden = false
+        } else {
+            securityVal.superview?.isHidden = true
+        }
+        if let ls = net.linkSpeedMbps, ls > 0 {
+            linkVal.stringValue = String(format: "%.0f Mbps", ls)
+            linkVal.superview?.isHidden = false
+        } else {
+            linkVal.superview?.isHidden = true
+        }
+        if let gw = net.gatewayIPv4, !gw.isEmpty {
+            gatewayVal.stringValue = gw
+            gatewayVal.superview?.isHidden = false
+        } else {
+            gatewayVal.superview?.isHidden = true
+        }
+        if !net.dnsServers.isEmpty {
+            dnsVal.stringValue = net.dnsServers.joined(separator: "\n")
+            dnsVal.superview?.isHidden = false
+        } else {
+            dnsVal.superview?.isHidden = true
+        }
+
+        currentIPv4 = net.localIPv4
+        ipv4Val.stringValue = net.localIPv4 ?? "--"
+        copyIPButton.isHidden = (net.localIPv4?.isEmpty ?? true)
+        if let v6 = net.localIPv6, !v6.isEmpty {
+            ipv6Val.stringValue = v6
+            ipv6Val.superview?.isHidden = false
+        } else {
+            ipv6Val.superview?.isHidden = true
+        }
+        if let pv4 = net.publicIPv4, !pv4.isEmpty {
+            publicIPv4Val.stringValue = net.publicIPCountry.map { "\(pv4) (\($0))" } ?? pv4
+            publicIPv4Val.superview?.isHidden = false
+        } else {
+            publicIPv4Val.stringValue = "--"
+            publicIPv4Val.superview?.isHidden = false
+        }
+        if let pv6 = net.publicIPv6, !pv6.isEmpty {
+            publicIPv6Val.stringValue = pv6
+            publicIPv6Val.superview?.isHidden = false
+        } else {
+            publicIPv6Val.superview?.isHidden = true
+        }
+
+        let mc = config.module(.net)
+        let hideProcs = isSectionHidden("processes", config: config) || mc.topProcessCount <= 0
+        netProcessesCard.isHidden = hideProcs
+        if !hideProcs {
+            netProcessesCard.update(entries: net.topProcesses, limit: mc.topProcessCount, useBits: mc.netUseBits)
+        }
+    }
+}
+
+// MARK: - 6. Battery Popover (Rich Legacy Parity)
+
+private final class BatteryHeroGaugeView: NSView {
+    var ratio: Double = 0 { didSet { needsDisplay = true } }
+    var isPluggedIn: Bool = false { didSet { needsDisplay = true } }
+    var isCharging: Bool = false { didSet { needsDisplay = true } }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 96),
+            heightAnchor.constraint(equalToConstant: 44),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let cg = NSGraphicsContext.current?.cgContext else { return }
+        let bodyRect = CGRect(x: 2, y: 3, width: bounds.width - 10, height: bounds.height - 6)
+        let bodyPath = CGPath(roundedRect: bodyRect, cornerWidth: 9, cornerHeight: 9, transform: nil)
+        cg.setStrokeColor(NSColor.secondaryLabelColor.withAlphaComponent(0.75).cgColor)
+        cg.setLineWidth(1.8)
+        cg.addPath(bodyPath)
+        cg.strokePath()
+
+        let capRect = CGRect(x: bodyRect.maxX + 1.5, y: bounds.midY - 7, width: 4.5, height: 14)
+        cg.setFillColor(NSColor.secondaryLabelColor.withAlphaComponent(0.75).cgColor)
+        cg.addPath(CGPath(roundedRect: capRect, cornerWidth: 2, cornerHeight: 2, transform: nil))
+        cg.fillPath()
+
+        let inset = bodyRect.insetBy(dx: 4, dy: 4)
+        let fillColor: NSColor
+        if isCharging {
+            fillColor = .systemGreen
+        } else if ratio <= 0.20 {
+            fillColor = .systemRed
+        } else if ratio <= 0.40 {
+            fillColor = .systemOrange
+        } else {
+            fillColor = .systemGreen
+        }
+        cg.setFillColor(fillColor.withAlphaComponent(0.18).cgColor)
+        cg.addPath(CGPath(roundedRect: inset, cornerWidth: 6, cornerHeight: 6, transform: nil))
+        cg.fillPath()
+
+        let w = max(6, inset.width * CGFloat(max(0, min(1, ratio))))
+        let fillRect = CGRect(x: inset.minX, y: inset.minY, width: w, height: inset.height)
+        cg.setFillColor(fillColor.cgColor)
+        cg.addPath(CGPath(roundedRect: fillRect, cornerWidth: 6, cornerHeight: 6, transform: nil))
+        cg.fillPath()
+
+        if isPluggedIn {
+            let symName = isCharging ? "bolt.fill" : "powerplug.fill"
+            if let img = HIGTheme.symbol(symName, size: 17, weight: .bold, color: ratio > 0.55 ? .white : .labelColor) {
+                let sz = img.size
+                img.draw(in: NSRect(x: bodyRect.midX - sz.width / 2, y: bodyRect.midY - sz.height / 2, width: sz.width, height: sz.height))
+            }
+        }
+    }
+}
+
+private final class BatteryPopoverContentView: BaseModulePopoverView {
+    private let absentLabel = HIGTheme.makeLabel(L("battery.absent"), font: HIGTheme.bodyFont(12), color: .secondaryLabelColor)
+    private let contentStack = NSStackView()
+    private let heroGauge = BatteryHeroGaugeView()
+    private let pctLabel = HIGTheme.makeLabel("--", font: HIGTheme.monospacedDigits(26, weight: .semibold))
+    private let statePill = NSView()
+    private let stateLabel = HIGTheme.makeLabel("", font: HIGTheme.captionFont(10.5, weight: .semibold), color: .secondaryLabelColor)
+
+    private let sourceVal = HIGTheme.makeLabel("--")
+    private let timeRowKey = HIGTheme.makeLabel(L("battery.remaining"), font: HIGTheme.captionFont(11.5), color: .secondaryLabelColor)
+    private let timeVal = HIGTheme.makeLabel("--")
+
+    private let capCaptionRow = NSStackView()
+    private let capValRow = NSStackView()
+    private let maxCapLabel = HIGTheme.makeLabel("--", font: HIGTheme.monospacedDigits(11, weight: .medium), color: .secondaryLabelColor)
+    private let designCapLabel = HIGTheme.makeLabel("--", font: HIGTheme.monospacedDigits(11, weight: .medium), color: .secondaryLabelColor, alignment: .right)
+    private let healthBar = MetricBarView()
+    private let healthVal = HIGTheme.makeLabel("--")
+    private let cycleVal = HIGTheme.makeLabel("--")
+    private let tempVal = HIGTheme.makeLabel("--")
+    private let powerVal = HIGTheme.makeLabel("--")
+    private let currentVal = HIGTheme.makeLabel("--")
+    private let voltageVal = HIGTheme.makeLabel("--")
+
+    private let adapterCard: NSView
+    private let adapterChargingVal = HIGTheme.makeLabel("--")
+    private let adapterPowerVal = HIGTheme.makeLabel("--")
+    private let adapterCurrentVal = HIGTheme.makeLabel("--")
+    private let adapterVoltageVal = HIGTheme.makeLabel("--")
+
+    private let processesCard = TopProcessesCard(mode: .cpu)
+
+    init(actions: StatUIActions) {
+        let aCard = HIGTheme.makeCardView(cornerRadius: 9)
+        self.adapterCard = aCard
+        super.init(module: .battery, actions: actions)
+        absentLabel.maximumNumberOfLines = 2
+        addArrangedFullWidth(absentLabel)
+
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.orientation = .vertical
+        contentStack.alignment = .leading
+        contentStack.spacing = 8
+
+        // Hero overview card
+        statePill.translatesAutoresizingMaskIntoConstraints = false
+        statePill.wantsLayer = true
+        statePill.layer?.cornerRadius = 6
+        statePill.addSubview(stateLabel)
+        NSLayoutConstraint.activate([
+            stateLabel.topAnchor.constraint(equalTo: statePill.topAnchor, constant: 2),
+            stateLabel.bottomAnchor.constraint(equalTo: statePill.bottomAnchor, constant: -2),
+            stateLabel.leadingAnchor.constraint(equalTo: statePill.leadingAnchor, constant: 7),
+            stateLabel.trailingAnchor.constraint(equalTo: statePill.trailingAnchor, constant: -7),
+        ])
+
+        let pctCol = NSStackView(views: [pctLabel, statePill])
+        pctCol.translatesAutoresizingMaskIntoConstraints = false
+        pctCol.orientation = .vertical
+        pctCol.alignment = .trailing
+        pctCol.spacing = 4
+
+        let heroCard = makeCardStack(spacing: 4, padding: 10)
+        let heroRow = NSStackView(views: [heroGauge, HIGTheme.makeFlexibleSpacer(), pctCol])
+        heroRow.translatesAutoresizingMaskIntoConstraints = false
+        heroRow.alignment = .centerY
+        heroCard.stack.addArrangedSubview(heroRow)
+        heroRow.widthAnchor.constraint(equalTo: heroCard.stack.widthAnchor).isActive = true
+        contentStack.addArrangedSubview(heroCard.card)
+        heroCard.card.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+
+        // Details card (Power source + remaining time)
+        let details = makeCardStack(spacing: 4, padding: 8)
+        details.stack.addArrangedSubview(makeSectionHeader(L("battery.details")))
+        let srcRow = makeKeyValueRow(key: L("battery.source"), valueLabel: sourceVal)
+        details.stack.addArrangedSubview(srcRow)
+        srcRow.widthAnchor.constraint(equalTo: details.stack.widthAnchor).isActive = true
+        timeVal.font = HIGTheme.monospacedDigits(11.5, weight: .medium)
+        timeVal.alignment = .right
+        let timeRow = NSStackView(views: [timeRowKey, HIGTheme.makeFlexibleSpacer(), timeVal])
+        timeRow.translatesAutoresizingMaskIntoConstraints = false
+        timeRow.alignment = .centerY
+        details.stack.addArrangedSubview(timeRow)
+        timeRow.widthAnchor.constraint(equalTo: details.stack.widthAnchor).isActive = true
+        contentStack.addArrangedSubview(details.card)
+        details.card.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+
+        // Health & electrical specs card
+        let healthCard = makeCardStack(spacing: 4, padding: 8)
+        healthCard.stack.addArrangedSubview(makeSectionHeader(L("battery.healthSection")))
+        capCaptionRow.translatesAutoresizingMaskIntoConstraints = false
+        capCaptionRow.orientation = .horizontal
+        capCaptionRow.alignment = .centerY
+        capCaptionRow.addArrangedSubview(HIGTheme.makeLabel(L("battery.maxCapacity"), font: HIGTheme.captionFont(9.5), color: .tertiaryLabelColor))
+        capCaptionRow.addArrangedSubview(HIGTheme.makeFlexibleSpacer())
+        capCaptionRow.addArrangedSubview(HIGTheme.makeLabel(L("battery.designCapacity"), font: HIGTheme.captionFont(9.5), color: .tertiaryLabelColor, alignment: .right))
+        capValRow.translatesAutoresizingMaskIntoConstraints = false
+        capValRow.orientation = .horizontal
+        capValRow.alignment = .centerY
+        capValRow.addArrangedSubview(maxCapLabel)
+        capValRow.addArrangedSubview(HIGTheme.makeFlexibleSpacer())
+        capValRow.addArrangedSubview(designCapLabel)
+        healthCard.stack.addArrangedSubview(capCaptionRow)
+        capCaptionRow.widthAnchor.constraint(equalTo: healthCard.stack.widthAnchor).isActive = true
+        healthCard.stack.addArrangedSubview(capValRow)
+        capValRow.widthAnchor.constraint(equalTo: healthCard.stack.widthAnchor).isActive = true
+        healthCard.stack.addArrangedSubview(healthBar)
+        healthBar.widthAnchor.constraint(equalTo: healthCard.stack.widthAnchor).isActive = true
+        for row in [
+            makeKeyValueRow(key: L("battery.health"), valueLabel: healthVal),
+            makeKeyValueRow(key: L("battery.cycles"), valueLabel: cycleVal),
+            makeKeyValueRow(key: L("battery.temperature"), valueLabel: tempVal),
+            makeKeyValueRow(key: L("battery.power"), valueLabel: powerVal),
+            makeKeyValueRow(key: L("battery.amperage"), valueLabel: currentVal),
+            makeKeyValueRow(key: L("battery.voltage"), valueLabel: voltageVal),
+        ] {
+            healthCard.stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: healthCard.stack.widthAnchor).isActive = true
+        }
+        contentStack.addArrangedSubview(healthCard.card)
+        healthCard.card.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+
+        // Power Adapter card (shown when plugged in)
+        let aInner = NSStackView()
+        aInner.translatesAutoresizingMaskIntoConstraints = false
+        aInner.orientation = .vertical
+        aInner.alignment = .leading
+        aInner.spacing = 4
+        aInner.addArrangedSubview(makeSectionHeader(L("battery.adapter")))
+        for row in [
+            makeKeyValueRow(key: L("battery.charging"), valueLabel: adapterChargingVal),
+            makeKeyValueRow(key: L("battery.power"), valueLabel: adapterPowerVal),
+            makeKeyValueRow(key: L("battery.amperage"), valueLabel: adapterCurrentVal),
+            makeKeyValueRow(key: L("battery.voltage"), valueLabel: adapterVoltageVal),
+        ] {
+            aInner.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: aInner.widthAnchor).isActive = true
+        }
+        adapterCard.addSubview(aInner)
+        NSLayoutConstraint.activate([
+            aInner.topAnchor.constraint(equalTo: adapterCard.topAnchor, constant: 8),
+            aInner.bottomAnchor.constraint(equalTo: adapterCard.bottomAnchor, constant: -8),
+            aInner.leadingAnchor.constraint(equalTo: adapterCard.leadingAnchor, constant: 8),
+            aInner.trailingAnchor.constraint(equalTo: adapterCard.trailingAnchor, constant: -8),
+        ])
+        contentStack.addArrangedSubview(adapterCard)
+        adapterCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+
+        contentStack.addArrangedSubview(processesCard)
+        processesCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+
+        addArrangedFullWidth(contentStack)
+        attachShortcutsFooter()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func update(snapshot: TelemetrySnapshot, store: TelemetrySnapshotStore, config: AppConfig) {
+        super.update(snapshot: snapshot, store: store, config: config)
+        guard let bat = snapshot.battery, bat.present else {
+            absentLabel.isHidden = false
+            contentStack.isHidden = true
+            return
+        }
+        absentLabel.isHidden = true
+        contentStack.isHidden = false
+
+        let mc = config.module(.battery)
+        let isShort = (mc.batteryTimeFormat == .short)
+
+        heroGauge.ratio = bat.chargeRatio
+        heroGauge.isPluggedIn = bat.isPluggedIn
+        heroGauge.isCharging = bat.isCharging
+        pctLabel.stringValue = HIGTheme.formatPercent(bat.chargeRatio)
+
+        let pillColor: NSColor
+        if bat.isCharging {
+            stateLabel.stringValue = L("battery.charging")
+            pillColor = .systemGreen
+        } else if bat.isCharged && bat.chargeRatio >= 0.99 {
+            stateLabel.stringValue = L("battery.fullyCharged")
+            pillColor = .systemGreen
+        } else if bat.optimizedChargingEngaged {
+            stateLabel.stringValue = L("battery.onHold")
+            pillColor = .systemOrange
+        } else if bat.isPluggedIn {
+            stateLabel.stringValue = L("battery.plugged")
+            pillColor = .secondaryLabelColor
+        } else {
+            stateLabel.stringValue = L("battery.onBattery")
+            pillColor = bat.chargeRatio <= 0.20 ? .systemRed : .secondaryLabelColor
+        }
+        stateLabel.textColor = pillColor
+        statePill.layer?.backgroundColor = pillColor.withAlphaComponent(0.16).cgColor
+
+        sourceVal.stringValue = bat.isPluggedIn ? L("battery.sourceAC") : L("battery.sourceBattery")
+        timeRowKey.stringValue = bat.isPluggedIn ? L("battery.timeToCharge") : L("battery.timeToDischarge")
+        if bat.isCharged && bat.chargeRatio >= 0.99 {
+            timeVal.stringValue = L("battery.fullyCharged")
+        } else if bat.optimizedChargingEngaged {
+            timeVal.stringValue = L("battery.onHold")
+        } else if let rem = bat.timeRemainingMinutes, rem > 0 {
+            timeVal.stringValue = HIGTheme.formatDurationMinutes(rem, short: isShort)
+        } else {
+            timeVal.stringValue = L("battery.calculating")
+        }
+
+        if let maxC = bat.maxCapacityMAh, let desC = bat.designCapacityMAh {
+            if let curC = bat.currentCapacityMAh {
+                maxCapLabel.stringValue = "\(curC) / \(maxC) mAh"
+            } else {
+                maxCapLabel.stringValue = "\(maxC) mAh"
+            }
+            designCapLabel.stringValue = "\(desC) mAh"
+            capCaptionRow.isHidden = false
+            capValRow.isHidden = false
+        } else {
+            capCaptionRow.isHidden = true
+            capValRow.isHidden = true
+        }
+        if let h = bat.healthRatio {
+            healthBar.ratio = min(1, max(0, h))
+            healthBar.fillColor = h >= 0.85 ? .systemGreen : (h >= 0.75 ? .systemOrange : .systemRed)
+            healthBar.isHidden = false
+            healthVal.stringValue = HIGTheme.formatPercent(h, decimals: 1)
+            healthVal.superview?.isHidden = false
+        } else {
+            healthBar.isHidden = true
+            healthVal.superview?.isHidden = true
+        }
+        if let c = bat.cycleCount {
+            cycleVal.stringValue = "\(c)"
+            cycleVal.superview?.isHidden = false
+        } else {
+            cycleVal.superview?.isHidden = true
+        }
+        if let t = bat.temperatureC {
+            tempVal.stringValue = HIGTheme.formatTemp(t)
+            tempVal.textColor = HIGTheme.temperatureColor(t)
+            tempVal.superview?.isHidden = false
+        } else {
+            tempVal.superview?.isHidden = true
+        }
+        if let w = bat.powerWatts {
+            powerVal.stringValue = HIGTheme.formatWatts(abs(w))
+            powerVal.superview?.isHidden = false
+        } else {
+            powerVal.superview?.isHidden = true
+        }
+        if let a = bat.amperageA {
+            currentVal.stringValue = "\(Int((a * 1000).rounded())) mA"
+            currentVal.superview?.isHidden = false
+        } else {
+            currentVal.superview?.isHidden = true
+        }
+        if let v = bat.voltageV {
+            voltageVal.stringValue = String(format: "%.2f V", v)
+            voltageVal.superview?.isHidden = false
+        } else {
+            voltageVal.superview?.isHidden = true
+        }
+
+        let showAdapter = bat.isPluggedIn && !isSectionHidden("adapter", config: config)
+        adapterCard.isHidden = !showAdapter
+        if showAdapter {
+            adapterChargingVal.stringValue = bat.isCharging ? L("battery.yes") : L("battery.no")
+            adapterChargingVal.textColor = bat.isCharging ? .systemGreen : .secondaryLabelColor
+            if let ap = bat.adapterPowerWatts, let rated = bat.adapterWatts, rated > 0 {
+                adapterPowerVal.stringValue = String(format: "%.1f W / %d W", ap, rated)
+            } else if let ap = bat.adapterPowerWatts {
+                adapterPowerVal.stringValue = String(format: "%.1f W", ap)
+            } else if let rated = bat.adapterWatts, rated > 0 {
+                adapterPowerVal.stringValue = "\(rated) W"
+            } else {
+                adapterPowerVal.stringValue = "--"
+            }
+            if let ama = bat.adapterCurrentMA {
+                adapterCurrentVal.stringValue = "\(ama) mA"
+                adapterCurrentVal.superview?.isHidden = false
+            } else {
+                adapterCurrentVal.superview?.isHidden = true
+            }
+            if let av = bat.adapterVoltageV {
+                adapterVoltageVal.stringValue = String(format: "%.2f V", av)
+                adapterVoltageVal.superview?.isHidden = false
+            } else {
+                adapterVoltageVal.superview?.isHidden = true
+            }
+        }
+
+        let hideProcs = isSectionHidden("processes", config: config) || mc.topProcessCount <= 0
+        processesCard.isHidden = hideProcs
+        if !hideProcs {
+            processesCard.update(entries: bat.topProcesses, limit: mc.topProcessCount)
+        }
+    }
+}
+
+// MARK: - 7. Sensors Popover
+
+private final class SensorsPopoverContentView: BaseModulePopoverView {
+    private let hottestLabel = HIGTheme.makeLabel("--", font: HIGTheme.monospacedDigits(24, weight: .semibold))
+    private let listStack = NSStackView()
+    private let fanButton = NSButton()
+
+    init(actions: StatUIActions) {
+        super.init(module: .sensors, actions: actions)
+
+        let hero = NSStackView(views: [HIGTheme.makeLabel(L("sensors.hottestCPU"), font: HIGTheme.captionFont(11.5), color: .secondaryLabelColor), HIGTheme.makeFlexibleSpacer(), hottestLabel])
+        hero.translatesAutoresizingMaskIntoConstraints = false
+        hero.alignment = .centerY
+        addArrangedFullWidth(hero)
+
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.heightAnchor.constraint(equalToConstant: 280).isActive = true
+
+        listStack.translatesAutoresizingMaskIntoConstraints = false
+        listStack.orientation = .vertical
+        listStack.alignment = .leading
+        listStack.spacing = 6
+        let clipDoc = NSView()
+        clipDoc.translatesAutoresizingMaskIntoConstraints = false
+        clipDoc.addSubview(listStack)
+        scroll.documentView = clipDoc
+        NSLayoutConstraint.activate([
+            listStack.topAnchor.constraint(equalTo: clipDoc.topAnchor),
+            listStack.bottomAnchor.constraint(equalTo: clipDoc.bottomAnchor),
+            listStack.leadingAnchor.constraint(equalTo: clipDoc.leadingAnchor),
+            listStack.trailingAnchor.constraint(equalTo: clipDoc.trailingAnchor),
+            clipDoc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+        ])
+        addArrangedFullWidth(scroll)
+
+        fanButton.translatesAutoresizingMaskIntoConstraints = false
+        fanButton.title = L("sensors.openFanControl")
+        fanButton.bezelStyle = .rounded
+        fanButton.controlSize = .small
+        fanButton.target = self
+        fanButton.action = #selector(openFanSettings)
+        fanButton.setAccessibilityLabel(L("sensors.openFanControl"))
+        addArrangedFullWidth(fanButton)
+
+        attachShortcutsFooter()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func openFanSettings() {
+        actions.onOpenSettings?("fan")
+    }
+
+    override func update(snapshot: TelemetrySnapshot, store: TelemetrySnapshotStore, config: AppConfig) {
+        super.update(snapshot: snapshot, store: store, config: config)
+        for v in listStack.arrangedSubviews {
+            listStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+
+        guard let sensors = snapshot.sensors else {
+            listStack.addArrangedSubview(HIGTheme.makeLabel(L("sensors.empty"), font: HIGTheme.captionFont(11.5), color: .tertiaryLabelColor))
+            return
+        }
+
+        if let hot = sensors.hottestCPUC {
+            hottestLabel.stringValue = HIGTheme.formatTemp(hot)
+            hottestLabel.textColor = HIGTheme.temperatureColor(hot)
+        } else {
+            hottestLabel.stringValue = "--"
+            hottestLabel.textColor = .labelColor
+        }
+
+        if !isSectionHidden("fans", config: config), !sensors.fans.isEmpty {
+            appendSection(title: L("sensors.fans"), rows: sensors.fans.map { fan in
+                let mode = fan.mode == 1 ? L("sensors.fanManual") : L("sensors.fanAuto")
+                return ("\(fan.name) (\(mode))", HIGTheme.formatRPM(fan.rpm), .labelColor)
+            })
+        }
+        if !isSectionHidden("temperatures", config: config), !sensors.temperatures.isEmpty {
+            appendSection(title: "\(L("sensors.temperatures")) (\(sensors.temperatures.count))", rows: sensors.temperatures.map { r in
+                (r.name, HIGTheme.formatTemp(r.value), HIGTheme.temperatureColor(r.value))
+            })
+        }
+        if !isSectionHidden("powers", config: config), !sensors.powers.isEmpty {
+            appendSection(title: "\(L("sensors.powers")) (\(sensors.powers.count))", rows: sensors.powers.map { r in
+                (r.name, HIGTheme.formatWatts(r.value), .labelColor)
+            })
+        }
+        if !isSectionHidden("voltages", config: config), !sensors.voltages.isEmpty {
+            appendSection(title: "\(L("sensors.voltages")) (\(sensors.voltages.count))", rows: sensors.voltages.map { r in
+                (r.name, String(format: "%.2f V", r.value), .labelColor)
+            })
+        }
+        if !isSectionHidden("currents", config: config), !sensors.currents.isEmpty {
+            appendSection(title: "\(L("sensors.currents")) (\(sensors.currents.count))", rows: sensors.currents.map { r in
+                (r.name, String(format: "%.2f A", r.value), .labelColor)
+            })
+        }
+
+        fanButton.isHidden = !(actions.hasControllableFans?() ?? !sensors.fans.isEmpty)
+    }
+
+    private func appendSection(title: String, rows: [(String, String, NSColor)]) {
+        let card = makeCardStack(spacing: 3, padding: 8)
+        card.stack.addArrangedSubview(makeSectionHeader(title))
+        for (name, val, color) in rows {
+            let vl = HIGTheme.makeLabel(val, color: color)
+            let row = makeKeyValueRow(key: name, valueLabel: vl)
+            card.stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: card.stack.widthAnchor).isActive = true
+        }
+        listStack.addArrangedSubview(card.card)
+        card.card.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+    }
+}
+
+// MARK: - 8. Clock & Calendar Popover
+
+private final class ClockPopoverContentView: BaseModulePopoverView {
+    private let metaLabel = HIGTheme.makeLabel("", font: HIGTheme.captionFont(10.5), color: .secondaryLabelColor, alignment: .center)
+    private let calendarView = CalendarPopoverView()
+    private let worldClocksStack = NSStackView()
+    private let worldClocksCardContainer: NSView
+
+    init(actions: StatUIActions) {
+        let card = HIGTheme.makeCardView(cornerRadius: 9)
+        self.worldClocksCardContainer = card
+        super.init(module: .clock, actions: actions)
+
+        addArrangedFullWidth(metaLabel)
+        let calCard = makeCardStack(spacing: 4, padding: 8)
+        calCard.stack.addArrangedSubview(calendarView)
+        addArrangedFullWidth(calCard.card)
+
+        let inner = NSStackView()
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        inner.orientation = .vertical
+        inner.alignment = .leading
+        inner.spacing = 4
+        card.addSubview(inner)
+        inner.addArrangedSubview(makeSectionHeader(L("clock.worldClocks")))
+        worldClocksStack.translatesAutoresizingMaskIntoConstraints = false
+        worldClocksStack.orientation = .vertical
+        worldClocksStack.alignment = .leading
+        worldClocksStack.spacing = 4
+        inner.addArrangedSubview(worldClocksStack)
+        worldClocksStack.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+        NSLayoutConstraint.activate([
+            inner.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
+            inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
+            inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+        ])
+        addArrangedFullWidth(card)
+        attachShortcutsFooter()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func update(snapshot: TelemetrySnapshot, store: TelemetrySnapshotStore, config: AppConfig) {
+        super.update(snapshot: snapshot, store: store, config: config)
+        calendarView.showWeekNumbers = config.showCalendarWeekNumbers
+        calendarView.refreshTodayIfNeeded()
+
+        for v in worldClocksStack.arrangedSubviews {
+            worldClocksStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+
+        let now = Date()
+        let cal = Calendar.current
+        let weekOfYear = cal.component(.weekOfYear, from: now)
+        let dayOfYear = cal.ordinality(of: .day, in: .year, for: now) ?? 0
+        let offSec = TimeZone.current.secondsFromGMT(for: now)
+        let sign = offSec >= 0 ? "+" : "-"
+        let absSec = abs(offSec)
+        let offHours = absSec / 3600
+        let offMins = (absSec % 3600) / 60
+        let offStr = offMins == 0 ? "UTC\(sign)\(offHours)" : String(format: "UTC%@%d:%02d", sign, offHours, offMins)
+        metaLabel.stringValue = "\(L("clock.weekNumber")) \(weekOfYear) · \(L("clock.dayOfYear")) \(dayOfYear) · \(offStr)"
+        let configured = config.clocks
+        worldClocksCardContainer.isHidden = configured.isEmpty || isSectionHidden("clocks", config: config)
+        for cfg in configured {
+            let tz = ClockFormatter.resolveTimeZone(cfg.timeZoneIdentifier)
+            let displayVal = ClockFormatter.format(clock: cfg, at: now, locale: resolvedLocale())
+            let timeLbl = HIGTheme.makeLabel(displayVal, font: HIGTheme.monospacedDigits(13, weight: .semibold))
+            let calName = ClockFormatter.localizedCalendarName(cfg.calendarIdentifier, locale: resolvedLocale())
+            let subtitle = cfg.calendarIdentifier == "gregorian" ? tz.identifier : "\(tz.identifier) · \(calName)"
+            let left = NSStackView(views: [
+                HIGTheme.makeLabel(cfg.label, font: HIGTheme.bodyFont(12, weight: .medium)),
+                HIGTheme.makeLabel(subtitle, font: HIGTheme.captionFont(9.5), color: .tertiaryLabelColor),
+            ])
+            left.orientation = .vertical
+            left.alignment = .leading
+            left.spacing = 0
+            let row = NSStackView(views: [left, HIGTheme.makeFlexibleSpacer(), timeLbl])
+            row.translatesAutoresizingMaskIntoConstraints = false
+            row.alignment = .centerY
+            worldClocksStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: worldClocksStack.widthAnchor).isActive = true
+        }
+    }
+}
+
+// MARK: - 9. Bluetooth Popover
+
+private final class BluetoothPopoverContentView: BaseModulePopoverView {
+    private let listStack = NSStackView()
+
+    init(actions: StatUIActions) {
+        super.init(module: .bluetooth, actions: actions)
+        listStack.translatesAutoresizingMaskIntoConstraints = false
+        listStack.orientation = .vertical
+        listStack.alignment = .leading
+        listStack.spacing = 6
+        addArrangedFullWidth(listStack)
+        attachShortcutsFooter()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func update(snapshot: TelemetrySnapshot, store: TelemetrySnapshotStore, config: AppConfig) {
+        super.update(snapshot: snapshot, store: store, config: config)
+        for v in listStack.arrangedSubviews {
+            listStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+
+        let devices = snapshot.bluetooth?.devices ?? []
+        if devices.isEmpty {
+            let card = makeCardStack(padding: 10)
+            card.stack.addArrangedSubview(HIGTheme.makeLabel(L("bluetooth.empty"), font: HIGTheme.captionFont(11.5), color: .secondaryLabelColor))
+            listStack.addArrangedSubview(card.card)
+            card.card.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+            return
+        }
+
+        let connected = devices.filter(\.isConnected)
+        let disconnected = devices.filter { !$0.isConnected }
+
+        if !connected.isEmpty {
+            appendDeviceGroup(title: L("bluetooth.connected"), devices: connected)
+        }
+        if !isSectionHidden("disconnected", config: config), !disconnected.isEmpty {
+            appendDeviceGroup(title: L("bluetooth.disconnected"), devices: disconnected)
+        }
+    }
+
+    private func appendDeviceGroup(title: String, devices: [BluetoothDeviceEntry]) {
+        let card = makeCardStack(spacing: 6, padding: 8)
+        card.stack.addArrangedSubview(makeSectionHeader(title))
+        for dev in devices.prefix(10) {
+            let batText = dev.batteryPercent.map { "\($0)%" } ?? (dev.isConnected ? "●" : "–")
+            let batColor: NSColor
+            if let pct = dev.batteryPercent {
+                batColor = pct <= 20 ? .systemRed : (pct <= 40 ? .systemOrange : .systemGreen)
+            } else {
+                batColor = dev.isConnected ? .systemGreen : .tertiaryLabelColor
+            }
+            let valLbl = HIGTheme.makeLabel(batText, font: HIGTheme.monospacedDigits(11.5, weight: .medium), color: batColor, alignment: .right)
+            let nameCol = NSStackView(views: [
+                HIGTheme.makeLabel(dev.name, font: HIGTheme.captionFont(12, weight: .medium), color: dev.isConnected ? .labelColor : .secondaryLabelColor),
+            ])
+            nameCol.orientation = .vertical
+            nameCol.alignment = .leading
+            nameCol.spacing = 0
+            if !dev.address.isEmpty {
+                nameCol.addArrangedSubview(HIGTheme.makeLabel(dev.address, font: HIGTheme.monospacedDigits(9, weight: .regular), color: .tertiaryLabelColor))
+            }
+            let row = NSStackView(views: [
+                nameCol,
+                HIGTheme.makeFlexibleSpacer(),
+                valLbl,
+            ])
+            row.translatesAutoresizingMaskIntoConstraints = false
+            card.stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: card.stack.widthAnchor).isActive = true
+
+            if let pct = dev.batteryPercent {
+                let bar = MetricBarView()
+                bar.ratio = Double(pct) / 100.0
+                bar.fillColor = batColor
+                card.stack.addArrangedSubview(bar)
+                bar.widthAnchor.constraint(equalTo: card.stack.widthAnchor).isActive = true
+            }
+        }
+        listStack.addArrangedSubview(card.card)
+        card.card.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+    }
+}
