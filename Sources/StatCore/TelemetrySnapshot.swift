@@ -21,6 +21,7 @@ public struct ProcessEntry: Codable, Sendable, Equatable {
     public let memoryBytes: UInt64
     public let diskReadBytesPerSec: Double
     public let diskWriteBytesPerSec: Double
+    public let gpuPercent: Double
 
     public init(
         pid: Int32,
@@ -28,7 +29,8 @@ public struct ProcessEntry: Codable, Sendable, Equatable {
         cpuPercent: Double = 0,
         memoryBytes: UInt64 = 0,
         diskReadBytesPerSec: Double = 0,
-        diskWriteBytesPerSec: Double = 0
+        diskWriteBytesPerSec: Double = 0,
+        gpuPercent: Double = 0
     ) {
         self.pid = pid
         self.name = name
@@ -36,6 +38,18 @@ public struct ProcessEntry: Codable, Sendable, Equatable {
         self.memoryBytes = memoryBytes
         self.diskReadBytesPerSec = diskReadBytesPerSec
         self.diskWriteBytesPerSec = diskWriteBytesPerSec
+        self.gpuPercent = gpuPercent
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.pid = try c.decodeIfPresent(Int32.self, forKey: .pid) ?? 0
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.cpuPercent = try c.decodeIfPresent(Double.self, forKey: .cpuPercent) ?? 0
+        self.memoryBytes = try c.decodeIfPresent(UInt64.self, forKey: .memoryBytes) ?? 0
+        self.diskReadBytesPerSec = try c.decodeIfPresent(Double.self, forKey: .diskReadBytesPerSec) ?? 0
+        self.diskWriteBytesPerSec = try c.decodeIfPresent(Double.self, forKey: .diskWriteBytesPerSec) ?? 0
+        self.gpuPercent = try c.decodeIfPresent(Double.self, forKey: .gpuPercent) ?? 0
     }
 }
 
@@ -152,6 +166,7 @@ public struct GPUSnapshot: Codable, Sendable, Equatable {
     public var anePowerWatts: Double?
     public var dramPowerWatts: Double?
     public var packagePowerWatts: Double?
+    public var topProcesses: [ProcessEntry]
 
     public init(
         name: String = "GPU",
@@ -166,7 +181,8 @@ public struct GPUSnapshot: Codable, Sendable, Equatable {
         powerWatts: Double? = nil,
         anePowerWatts: Double? = nil,
         dramPowerWatts: Double? = nil,
-        packagePowerWatts: Double? = nil
+        packagePowerWatts: Double? = nil,
+        topProcesses: [ProcessEntry] = []
     ) {
         self.name = name
         self.coreCount = coreCount
@@ -181,6 +197,25 @@ public struct GPUSnapshot: Codable, Sendable, Equatable {
         self.anePowerWatts = anePowerWatts
         self.dramPowerWatts = dramPowerWatts
         self.packagePowerWatts = packagePowerWatts
+        self.topProcesses = topProcesses
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? "GPU"
+        self.coreCount = try c.decodeIfPresent(Int.self, forKey: .coreCount)
+        self.utilizationRatio = try c.decodeIfPresent(Double.self, forKey: .utilizationRatio) ?? 0
+        self.renderRatio = try c.decodeIfPresent(Double.self, forKey: .renderRatio) ?? 0
+        self.tilerRatio = try c.decodeIfPresent(Double.self, forKey: .tilerRatio) ?? 0
+        self.memoryUsedBytes = try c.decodeIfPresent(UInt64.self, forKey: .memoryUsedBytes) ?? 0
+        self.memoryTotalBytes = try c.decodeIfPresent(UInt64.self, forKey: .memoryTotalBytes) ?? 0
+        self.temperatureC = try c.decodeIfPresent(Double.self, forKey: .temperatureC)
+        self.frequencyMHz = try c.decodeIfPresent(Double.self, forKey: .frequencyMHz)
+        self.powerWatts = try c.decodeIfPresent(Double.self, forKey: .powerWatts)
+        self.anePowerWatts = try c.decodeIfPresent(Double.self, forKey: .anePowerWatts)
+        self.dramPowerWatts = try c.decodeIfPresent(Double.self, forKey: .dramPowerWatts)
+        self.packagePowerWatts = try c.decodeIfPresent(Double.self, forKey: .packagePowerWatts)
+        self.topProcesses = try c.decodeIfPresent([ProcessEntry].self, forKey: .topProcesses) ?? []
     }
 }
 
@@ -206,6 +241,7 @@ public struct RAMSnapshot: Codable, Sendable, Equatable {
     public var pageIns: UInt64
     public var pageOuts: UInt64
     public var pressureLevel: MemoryPressureLevel
+    public var pressurePercent: Int?
     public var topProcesses: [ProcessEntry]
 
     public var usedRatio: Double {
@@ -229,6 +265,7 @@ public struct RAMSnapshot: Codable, Sendable, Equatable {
         pageIns: UInt64 = 0,
         pageOuts: UInt64 = 0,
         pressureLevel: MemoryPressureLevel = .normal,
+        pressurePercent: Int? = nil,
         topProcesses: [ProcessEntry] = []
     ) {
         self.usedBytes = usedBytes
@@ -246,7 +283,29 @@ public struct RAMSnapshot: Codable, Sendable, Equatable {
         self.pageIns = pageIns
         self.pageOuts = pageOuts
         self.pressureLevel = pressureLevel
+        self.pressurePercent = pressurePercent
         self.topProcesses = topProcesses
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.usedBytes = try c.decodeIfPresent(UInt64.self, forKey: .usedBytes) ?? 0
+        self.activeBytes = try c.decodeIfPresent(UInt64.self, forKey: .activeBytes) ?? 0
+        self.inactiveBytes = try c.decodeIfPresent(UInt64.self, forKey: .inactiveBytes) ?? 0
+        self.wiredBytes = try c.decodeIfPresent(UInt64.self, forKey: .wiredBytes) ?? 0
+        self.compressedBytes = try c.decodeIfPresent(UInt64.self, forKey: .compressedBytes) ?? 0
+        self.purgeableBytes = try c.decodeIfPresent(UInt64.self, forKey: .purgeableBytes) ?? 0
+        self.freeBytes = try c.decodeIfPresent(UInt64.self, forKey: .freeBytes) ?? 0
+        self.totalBytes = try c.decodeIfPresent(UInt64.self, forKey: .totalBytes) ?? 0
+        self.appBytes = try c.decodeIfPresent(UInt64.self, forKey: .appBytes) ?? 0
+        self.cacheBytes = try c.decodeIfPresent(UInt64.self, forKey: .cacheBytes) ?? 0
+        self.swapUsedBytes = try c.decodeIfPresent(UInt64.self, forKey: .swapUsedBytes) ?? 0
+        self.swapTotalBytes = try c.decodeIfPresent(UInt64.self, forKey: .swapTotalBytes) ?? 0
+        self.pageIns = try c.decodeIfPresent(UInt64.self, forKey: .pageIns) ?? 0
+        self.pageOuts = try c.decodeIfPresent(UInt64.self, forKey: .pageOuts) ?? 0
+        self.pressureLevel = try c.decodeIfPresent(MemoryPressureLevel.self, forKey: .pressureLevel) ?? .normal
+        self.pressurePercent = try c.decodeIfPresent(Int.self, forKey: .pressurePercent)
+        self.topProcesses = try c.decodeIfPresent([ProcessEntry].self, forKey: .topProcesses) ?? []
     }
 }
 
@@ -261,6 +320,8 @@ public struct VolumeMetrics: Codable, Sendable, Equatable {
     public var fileSystem: String?
     public var connectionType: String?
     public var deviceModel: String?
+    public var readBytesPerSec: Double?
+    public var writeBytesPerSec: Double?
 
     public var usedBytes: UInt64 {
         totalBytes >= freeBytes ? totalBytes - freeBytes : 0
@@ -281,7 +342,9 @@ public struct VolumeMetrics: Codable, Sendable, Equatable {
         smartTemperatureC: Double? = nil,
         fileSystem: String? = nil,
         connectionType: String? = nil,
-        deviceModel: String? = nil
+        deviceModel: String? = nil,
+        readBytesPerSec: Double? = nil,
+        writeBytesPerSec: Double? = nil
     ) {
         self.id = id
         self.name = name
@@ -293,6 +356,24 @@ public struct VolumeMetrics: Codable, Sendable, Equatable {
         self.fileSystem = fileSystem
         self.connectionType = connectionType
         self.deviceModel = deviceModel
+        self.readBytesPerSec = readBytesPerSec
+        self.writeBytesPerSec = writeBytesPerSec
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.mountPoint = try c.decodeIfPresent(String.self, forKey: .mountPoint) ?? "/"
+        self.totalBytes = try c.decodeIfPresent(UInt64.self, forKey: .totalBytes) ?? 0
+        self.freeBytes = try c.decodeIfPresent(UInt64.self, forKey: .freeBytes) ?? 0
+        self.isExternal = try c.decodeIfPresent(Bool.self, forKey: .isExternal) ?? false
+        self.smartTemperatureC = try c.decodeIfPresent(Double.self, forKey: .smartTemperatureC)
+        self.fileSystem = try c.decodeIfPresent(String.self, forKey: .fileSystem)
+        self.connectionType = try c.decodeIfPresent(String.self, forKey: .connectionType)
+        self.deviceModel = try c.decodeIfPresent(String.self, forKey: .deviceModel)
+        self.readBytesPerSec = try c.decodeIfPresent(Double.self, forKey: .readBytesPerSec)
+        self.writeBytesPerSec = try c.decodeIfPresent(Double.self, forKey: .writeBytesPerSec)
     }
 }
 

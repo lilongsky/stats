@@ -71,6 +71,7 @@ public final class RAMProbe: @unchecked Sendable {
 
         let (swapUsed, swapTotal) = readSwapUsage()
         let pressure = readPressureLevel()
+        let pressurePercent = readPressurePercent()
 
         let topProcesses: [ProcessEntry] = demand.contains(.processesRequested)
             ? ProcessSampler.shared.topProcesses(limit: 15, sortBy: .memory, combineByApp: combineProcesses)
@@ -92,6 +93,7 @@ public final class RAMProbe: @unchecked Sendable {
             pageIns: pageIns,
             pageOuts: pageOuts,
             pressureLevel: pressure,
+            pressurePercent: pressurePercent,
             topProcesses: topProcesses
         )
     }
@@ -119,5 +121,16 @@ public final class RAMProbe: @unchecked Sendable {
         default:
             return .normal
         }
+    }
+
+    private func readPressurePercent() -> Int? {
+        var memoryLevel: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname("kern.memorystatus_level", &memoryLevel, &size, nil, 0) == 0,
+              size == MemoryLayout<Int32>.size,
+              (0...100).contains(memoryLevel) else {
+            return nil
+        }
+        return 100 - Int(memoryLevel)
     }
 }

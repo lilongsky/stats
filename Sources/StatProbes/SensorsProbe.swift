@@ -23,23 +23,54 @@ public final class SensorsProbe: @unchecked Sendable {
     ]
 
     private static let appleSiliconSMCCPUKeys: [(key: String, name: String)] = [
+        // E-Core keys (M1–M6)
         ("Te05", "CPU E-Core 1"),
-        ("Te0L", "CPU E-Core 2"),
-        ("Te0P", "CPU E-Core 3"),
-        ("Te0S", "CPU E-Core 4"),
-        ("Tp01", "CPU P-Core 1"),
-        ("Tp05", "CPU P-Core 2"),
-        ("Tp09", "CPU P-Core 3"),
-        ("Tp0D", "CPU P-Core 4"),
-        ("Tp0H", "CPU P-Core 5"),
-        ("Tp0L", "CPU P-Core 6"),
-        ("Tp0P", "CPU P-Core 7"),
-        ("Tp0S", "CPU P-Core 8"),
-        ("Tp0T", "CPU P-Core 9"),
-        ("Tp0X", "CPU P-Core 10"),
-        ("Tp0b", "CPU P-Core 11"),
-        ("Tp0f", "CPU P-Core 12"),
-        ("Tp0j", "CPU P-Core 13"),
+        ("Te07", "CPU E-Core 2"),
+        ("Te08", "CPU E-Core 3"),
+        ("Te09", "CPU E-Core 4"),
+        ("Te0H", "CPU E-Core 5"),
+        ("Te0L", "CPU E-Core 6"),
+        ("Te0P", "CPU E-Core 7"),
+        ("Te0S", "CPU E-Core 8"),
+        ("Te0c", "CPU E-Core 9"),
+        ("Te0h", "CPU E-Core 10"),
+        ("Te0i", "CPU E-Core 11"),
+        // P-Core keys (M1–M6)
+        ("Tp00", "CPU P-Core 1"),
+        ("Tp01", "CPU P-Core 2"),
+        ("Tp04", "CPU P-Core 3"),
+        ("Tp05", "CPU P-Core 4"),
+        ("Tp07", "CPU P-Core 5"),
+        ("Tp08", "CPU P-Core 6"),
+        ("Tp09", "CPU P-Core 7"),
+        ("Tp0C", "CPU P-Core 8"),
+        ("Tp0D", "CPU P-Core 9"),
+        ("Tp0E", "CPU P-Core 10"),
+        ("Tp0G", "CPU P-Core 11"),
+        ("Tp0H", "CPU P-Core 12"),
+        ("Tp0I", "CPU P-Core 13"),
+        ("Tp0K", "CPU P-Core 14"),
+        ("Tp0L", "CPU P-Core 15"),
+        ("Tp0O", "CPU P-Core 16"),
+        ("Tp0P", "CPU P-Core 17"),
+        ("Tp0R", "CPU P-Core 18"),
+        ("Tp0S", "CPU P-Core 19"),
+        ("Tp0T", "CPU P-Core 20"),
+        ("Tp0U", "CPU P-Core 21"),
+        ("Tp0V", "CPU P-Core 22"),
+        ("Tp0X", "CPU P-Core 23"),
+        ("Tp0Y", "CPU P-Core 24"),
+        ("Tp0a", "CPU P-Core 25"),
+        ("Tp0b", "CPU P-Core 26"),
+        ("Tp0d", "CPU P-Core 27"),
+        ("Tp0e", "CPU P-Core 28"),
+        ("Tp0f", "CPU P-Core 29"),
+        ("Tp0g", "CPU P-Core 30"),
+        ("Tp0j", "CPU P-Core 31"),
+        ("Tp0m", "CPU P-Core 32"),
+        ("Tp0p", "CPU P-Core 33"),
+        ("Tp0u", "CPU P-Core 34"),
+        ("Tp0y", "CPU P-Core 35"),
     ]
 
     private static let fallbackSMCTempKeys: [(key: String, name: String)] = [
@@ -150,6 +181,7 @@ public final class SensorsProbe: @unchecked Sendable {
             }
         }
         if best == nil {
+            var checkedSMC = Set<String>()
             for candidate in Self.fallbackCPUKeys {
                 if let val = readSingleHID(page: Self.pageVendor, usage: Self.usageTemperature, eventType: Self.eventTemperature, name: candidate),
                    Self.isValidTemp(val),
@@ -159,9 +191,17 @@ public final class SensorsProbe: @unchecked Sendable {
                     }
                     continue
                 }
-                if candidate.utf8.count == 4, let val = readSMCDouble(key: candidate), Self.isValidTemp(val) {
+                if candidate.utf8.count == 4, checkedSMC.insert(candidate).inserted,
+                   let val = readSMCDouble(key: candidate), Self.isValidTemp(val) {
                     if best == nil || val > best!.value {
                         best = (key: candidate, value: val, isSMC: true)
+                    }
+                }
+            }
+            for item in Self.appleSiliconSMCCPUKeys where checkedSMC.insert(item.key).inserted {
+                if let val = readSMCDouble(key: item.key), Self.isValidTemp(val) {
+                    if best == nil || val > best!.value {
+                        best = (key: item.key, value: val, isSMC: true)
                     }
                 }
             }
@@ -263,6 +303,9 @@ public final class SensorsProbe: @unchecked Sendable {
         }
         if let pstr = readSMCDouble(key: "PSTR"), pstr >= 0.1 && pstr <= 400.0 {
             powers.append(SensorReading(key: "PSTR", name: "System Total", value: pstr, unit: "W"))
+        }
+        if let pd0r = readSMCDouble(key: "PD0R"), pd0r >= 0.1 && pd0r <= 400.0 {
+            powers.append(SensorReading(key: "PD0R", name: "DC In Rail Power", value: pd0r, unit: "W"))
         }
         if let pdtr = readSMCDouble(key: "PDTR"), pdtr >= 0.1 && pdtr <= 400.0 {
             powers.append(SensorReading(key: "PDTR", name: "DC In", value: pdtr, unit: "W"))

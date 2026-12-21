@@ -243,10 +243,11 @@ public final class SparklineView: NSView {
     // MARK: - History Band Chart
 
     private func drawHistoryChart(cg: CGContext) {
-        let leftMargin: CGFloat = showAxes ? 58 : 6
-        let bottomMargin: CGFloat = showAxes ? 22 : 6
-        let topMargin: CGFloat = 10
-        let rightMargin: CGFloat = 12
+        let compact = bounds.height < 90
+        let leftMargin: CGFloat = showAxes ? (compact ? 38 : 58) : 6
+        let bottomMargin: CGFloat = showAxes ? (compact ? 16 : 22) : 6
+        let topMargin: CGFloat = compact ? 6 : 10
+        let rightMargin: CGFloat = compact ? 6 : 12
         let rect = NSRect(
             x: leftMargin,
             y: bottomMargin,
@@ -259,15 +260,20 @@ public final class SparklineView: NSView {
         let minRaw = historyBuckets.map(\.minimum).min() ?? 0
         let maxRaw = historyBuckets.map(\.maximum).max() ?? 1
         let yMin = minRaw >= 0 ? 0.0 : minRaw
-        let span = max(1e-6, (maxRaw - yMin) * 1.1)
-        let yMax = yMin + span
+        let yMax: Double
+        if let fixed = maxScale, fixed > yMin {
+            yMax = max(fixed, maxRaw)
+        } else {
+            yMax = yMin + max(1e-6, (maxRaw - yMin) * 1.1)
+        }
+        let span = max(1e-6, yMax - yMin)
 
         let tMin = historyBuckets.first!.timestamp
         let tMax = max(tMin + 1, historyBuckets.last!.timestamp)
 
         // Horizontal gridlines & Y labels
-        let steps = 4
-        let labelFont = HIGTheme.monospacedDigits(10, weight: .regular)
+        let steps = compact ? 2 : 4
+        let labelFont = HIGTheme.monospacedDigits(compact ? 8.5 : 10, weight: .regular)
         let labelAttrs: [NSAttributedString.Key: Any] = [
             .font: labelFont,
             .foregroundColor: NSColor.secondaryLabelColor,
@@ -285,7 +291,8 @@ public final class SparklineView: NSView {
                 let val = yMin + Double(frac) * span
                 let text = HIGTheme.formatMetricValue(val, unit: historyUnit)
                 let sz = (text as NSString).size(withAttributes: labelAttrs)
-                (text as NSString).draw(at: NSPoint(x: rect.minX - sz.width - 6, y: y - sz.height / 2), withAttributes: labelAttrs)
+                let labelY = max(rect.minY - 2, min(bounds.height - sz.height, y - sz.height / 2))
+                (text as NSString).draw(at: NSPoint(x: max(0, rect.minX - sz.width - 4), y: labelY), withAttributes: labelAttrs)
             }
         }
 
@@ -294,7 +301,7 @@ public final class SparklineView: NSView {
             let spanSec = tMax - tMin
             let fmt = DateFormatter()
             fmt.dateFormat = spanSec <= 86400 * 1.5 ? "HH:mm" : "MM/dd HH:mm"
-            let ticks = 5
+            let ticks = compact ? 3 : 5
             for i in 0..<ticks {
                 let frac = Double(i) / Double(ticks - 1)
                 let ts = tMin + frac * spanSec
@@ -302,7 +309,7 @@ public final class SparklineView: NSView {
                 let sz = (text as NSString).size(withAttributes: labelAttrs)
                 var x = rect.minX + CGFloat(frac) * rect.width - sz.width / 2
                 x = max(rect.minX, min(rect.maxX - sz.width, x))
-                (text as NSString).draw(at: NSPoint(x: x, y: 4), withAttributes: labelAttrs)
+                (text as NSString).draw(at: NSPoint(x: x, y: compact ? 2 : 4), withAttributes: labelAttrs)
             }
         }
 

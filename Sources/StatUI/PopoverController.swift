@@ -86,6 +86,12 @@ public final class PopoverController: NSObject, NSPopoverDelegate, @unchecked Se
         self.rootWidth = width
 
         let content = ModulePopoverFactory.makeView(for: module, actions: actions)
+        content.onRequestResize = { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.activeContentView != nil else { return }
+                _ = self.measureAndApplySize(force: false)
+            }
+        }
 
         let stack = NSStackView()
         stack.translatesAutoresizingMaskIntoConstraints = false

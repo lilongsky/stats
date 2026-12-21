@@ -47,6 +47,13 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     private var apiEndpointRows: [(path: String, label: NSTextField, button: NSButton)] = []
     private var historyDBSizeLabel: NSTextField?
     private weak var modulesPreviewStrip: LiveMenuBarPreviewStrip?
+    private var hotKeyMonitor: Any?
+    private var hotKeyResignObserver: NSObjectProtocol?
+    private weak var hotKeyRecordButton: NSButton?
+    private weak var hotKeyValueLabel: NSTextField?
+    private weak var hotKeyHintLabel: NSTextField?
+
+    public var currentSectionIdentifier: String { activeSection.rawValue }
 
     public init(actions: StatUIActions, initialSection: String? = nil, onClose: (() -> Void)? = nil) {
         self.actions = actions
@@ -94,6 +101,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     }
 
     private func teardownObserversAndDashboard() {
+        stopHotKeyRecording()
         if let id = snapshotListenerID {
             TelemetrySnapshotStore.shared.removeListener(id)
             snapshotListenerID = nil
@@ -205,6 +213,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     }
 
     private func selectSection(_ section: Section) {
+        stopHotKeyRecording()
         activeSection = section
         if let idx = Section.allCases.firstIndex(of: section), sidebarTable.selectedRow != idx {
             sidebarTable.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
@@ -640,12 +649,12 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             row.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
 
         case .gpu:
+            let row = NSStackView()
+            row.translatesAutoresizingMaskIntoConstraints = false
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = 8
             if mc.widgetStyle == .lineChart {
-                let row = NSStackView()
-                row.translatesAutoresizingMaskIntoConstraints = false
-                row.orientation = .horizontal
-                row.alignment = .centerY
-                row.spacing = 8
                 let pts = NSPopUpButton(frame: .zero, pullsDown: false)
                 pts.controlSize = .small
                 let opts = [15, 30, 60]
@@ -658,10 +667,16 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
                 }
                 row.addArrangedSubview(HIGTheme.makeLabel(L("settings.modules.historyPoints"), font: HIGTheme.captionFont(11), color: .secondaryLabelColor))
                 row.addArrangedSubview(pts)
-                row.addArrangedSubview(HIGTheme.makeFlexibleSpacer())
-                inner.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
             }
+            row.addArrangedSubview(HIGTheme.makeLabel(L("settings.modules.topProcesses"), font: HIGTheme.captionFont(11), color: .secondaryLabelColor))
+            row.addArrangedSubview(makeProcessCountPopup(module: .gpu, current: mc.topProcessCount))
+            row.addArrangedSubview(makeCheckbox(L("settings.modules.combineProcesses"), checked: mc.combineProcesses) { on in
+                AppConfigStore.shared.update { c in var m = c.module(.gpu); m.combineProcesses = on; c.setModule(.gpu, m) }
+            })
+            row.addArrangedSubview(makeSectionToggleCheckbox(L("settings.modules.showProcessesSection"), module: .gpu, section: "processes", config: mc))
+            row.addArrangedSubview(HIGTheme.makeFlexibleSpacer())
+            inner.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
 
         case .ram:
             let row = NSStackView()
@@ -812,6 +827,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             row2.addArrangedSubview(makeCheckbox(L("settings.modules.combineProcesses"), checked: mc.combineProcesses) { on in
                 AppConfigStore.shared.update { c in var m = c.module(.battery); m.combineProcesses = on; c.setModule(.battery, m) }
             })
+            row2.addArrangedSubview(makeSectionToggleCheckbox(L("settings.modules.showHistorySection"), module: .battery, section: "history", config: mc))
             row2.addArrangedSubview(HIGTheme.makeFlexibleSpacer())
             inner.addArrangedSubview(row2)
             row2.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
@@ -1706,6 +1722,53 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         let lpHint = HIGTheme.makeLabel(L("settings.general.lowPowerHint"), font: HIGTheme.captionFont(11), color: .secondaryLabelColor)
         card.addArrangedSubview(lpHint)
 
+        // Permissionless Global Shortcut card (Carbon RegisterEventHotKey)
+        let hkCard = makeFormCard(stack: stack)
+        let hkCfg = cfg.globalHotKey
+        let hkHeader = HIGTheme.makeLabel(L("settings.hotkey.section"), font: HIGTheme.bodyFont(12.5, weight: .semibold))
+        hkCard.addArrangedSubview(hkHeader)
+
+        let hkEnableCheck = NSButton(checkboxWithTitle: L("settings.hotkey.enable"), target: self, action: #selector(hotKeyEnabledToggled(_:)))
+        hkEnableCheck.state = hkCfg.enabled ? .on : .off
+        hkCard.addArrangedSubview(hkEnableCheck)
+
+        let targetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        targetPopup.addItem(withTitle: L("settings.hotkey.targetOverview"))
+        targetPopup.lastItem?.representedObject = "overview"
+        if hkCfg.target == "overview" { targetPopup.selectItem(at: 0) }
+        for (offset, mod) in ModuleID.allCases.enumerated() {
+            targetPopup.addItem(withTitle: L("module.\(mod.rawValue)"))
+            targetPopup.item(at: offset + 1)?.representedObject = mod.rawValue
+            if hkCfg.target == mod.rawValue { targetPopup.selectItem(at: offset + 1) }
+        }
+        targetPopup.target = self
+        targetPopup.action = #selector(hotKeyTargetChanged(_:))
+        hkCard.addArrangedSubview(makeLabeledRow(L("settings.hotkey.target"), control: targetPopup))
+
+        let valueLabel = HIGTheme.makeLabel(
+            GlobalHotKeyManager.formatShortcut(keyCode: hkCfg.keyCode, carbonModifiers: hkCfg.carbonModifiers),
+            font: HIGTheme.monospacedDigits(12, weight: .semibold),
+            color: .labelColor
+        )
+        self.hotKeyValueLabel = valueLabel
+        let recordBtn = NSButton(title: L("settings.hotkey.record"), target: self, action: #selector(hotKeyRecordClicked(_:)))
+        recordBtn.bezelStyle = .rounded
+        recordBtn.controlSize = .small
+        self.hotKeyRecordButton = recordBtn
+        let resetBtn = NSButton(title: L("settings.hotkey.reset"), target: self, action: #selector(hotKeyResetClicked))
+        resetBtn.bezelStyle = .rounded
+        resetBtn.controlSize = .small
+        let hkControlRow = NSStackView(views: [valueLabel, recordBtn, resetBtn])
+        hkControlRow.translatesAutoresizingMaskIntoConstraints = false
+        hkControlRow.orientation = .horizontal
+        hkControlRow.alignment = .centerY
+        hkControlRow.spacing = 8
+        hkCard.addArrangedSubview(makeLabeledRow(L("settings.hotkey.shortcut"), control: hkControlRow))
+
+        let hkHint = HIGTheme.makeLabel(L("settings.hotkey.hint"), font: HIGTheme.captionFont(11), color: .secondaryLabelColor)
+        self.hotKeyHintLabel = hkHint
+        hkCard.addArrangedSubview(hkHint)
+
         // Import / Export card
         let ioCard = makeFormCard(stack: stack)
         let legacyBtn = NSButton(title: L("settings.general.importLegacy"), target: self, action: #selector(importLegacyClicked))
@@ -1759,6 +1822,80 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
 
     @objc private func lowPowerToggled(_ sender: NSButton) {
         AppConfigStore.shared.update { $0.lowPowerThrottling = (sender.state == .on) }
+    }
+
+    @objc private func hotKeyEnabledToggled(_ sender: NSButton) {
+        AppConfigStore.shared.update { $0.globalHotKey.enabled = (sender.state == .on) }
+    }
+
+    @objc private func hotKeyTargetChanged(_ sender: NSPopUpButton) {
+        guard let target = sender.selectedItem?.representedObject as? String else { return }
+        AppConfigStore.shared.update { $0.globalHotKey.target = target }
+    }
+
+    @objc private func hotKeyResetClicked() {
+        stopHotKeyRecording()
+        let defaults = GlobalHotKeyConfig()
+        AppConfigStore.shared.update {
+            $0.globalHotKey.keyCode = defaults.keyCode
+            $0.globalHotKey.carbonModifiers = defaults.carbonModifiers
+        }
+        hotKeyValueLabel?.stringValue = GlobalHotKeyManager.formatShortcut(keyCode: defaults.keyCode, carbonModifiers: defaults.carbonModifiers)
+        hotKeyHintLabel?.stringValue = L("settings.hotkey.hint")
+    }
+
+    @objc private func hotKeyRecordClicked(_ sender: NSButton) {
+        if hotKeyMonitor != nil {
+            stopHotKeyRecording()
+            return
+        }
+        guard let win = window else { return }
+        sender.title = L("settings.hotkey.recording")
+        NotificationCenter.default.post(name: GlobalHotKeyManager.recordingStateChangedNotification, object: true)
+        hotKeyResignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: win,
+            queue: .main
+        ) { [weak self] _ in
+            self?.stopHotKeyRecording()
+        }
+        hotKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self, event.window === self.window else { return event }
+            if event.keyCode == 53 { // Escape cancels recording
+                self.stopHotKeyRecording()
+                return nil
+            }
+            let carbonMods = GlobalHotKeyManager.carbonModifiers(from: event.modifierFlags)
+            guard GlobalHotKeyManager.hasPrimaryModifier(carbonMods) else {
+                self.hotKeyHintLabel?.stringValue = L("settings.hotkey.modifierRequired")
+                return nil
+            }
+            let kc = UInt32(event.keyCode)
+            AppConfigStore.shared.update {
+                $0.globalHotKey.keyCode = kc
+                $0.globalHotKey.carbonModifiers = carbonMods
+            }
+            self.hotKeyValueLabel?.stringValue = GlobalHotKeyManager.formatShortcut(keyCode: kc, carbonModifiers: carbonMods)
+            self.hotKeyHintLabel?.stringValue = L("settings.hotkey.hint")
+            self.stopHotKeyRecording()
+            return nil
+        }
+    }
+
+    private func stopHotKeyRecording() {
+        let wasRecording = (hotKeyMonitor != nil)
+        if let mon = hotKeyMonitor {
+            NSEvent.removeMonitor(mon)
+            hotKeyMonitor = nil
+        }
+        if let obs = hotKeyResignObserver {
+            NotificationCenter.default.removeObserver(obs)
+            hotKeyResignObserver = nil
+        }
+        hotKeyRecordButton?.title = L("settings.hotkey.record")
+        if wasRecording {
+            NotificationCenter.default.post(name: GlobalHotKeyManager.recordingStateChangedNotification, object: false)
+        }
     }
 
     @objc private func importLegacyClicked() {

@@ -1,16 +1,36 @@
+import CTelemetryBridge
 import Foundation
 import IOKit
 import StatCore
 
 public final class GPUProbe: @unchecked Sendable {
+    internal struct GPUClientSample: Sendable, Equatable {
+        let pid: Int32
+        let name: String
+        let gpuTimeNanos: UInt64
+    }
+
     private let lock = NSLock()
     private var cachedName: String?
     private var cachedCoreCount: Int?
+    private var prevClients: [UInt64: GPUClientSample] = [:]
+    private var lastClientSampleTime: Double = -1000
+
+    /// Invoked once when the first GPU process baseline is seeded so the caller
+    /// can schedule a quick follow-up tick (~0.6s) while the GPU popover is open.
+    public var onBaselineSeeded: (() -> Void)?
 
     public init() {}
 
-    public func sample(demand: DemandFlags, temperatureC: Double? = nil) -> GPUSnapshot {
-        _ = demand
+    public func resetProcessBaselines() {
+        lock.lock()
+        prevClients.removeAll()
+        lastClientSampleTime = -1000
+        lock.unlock()
+    }
+
+    public func sample(demand: DemandFlags, temperatureC: Double? = nil, combineProcesses: Bool = true) -> GPUSnapshot {
+        let wantProcesses = demand.contains(.processesRequested)
         var iterator: io_iterator_t = 0
         let kr = IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iterator)
 
@@ -23,6 +43,7 @@ public final class GPUProbe: @unchecked Sendable {
         var memTotal: UInt64 = 0
         var foundUtil = false
         var detectedTemp: Double? = temperatureC
+        var currentClients: [UInt64: GPUClientSample] = [:]
 
         if kr == KERN_SUCCESS && iterator != 0 {
             defer { IOObjectRelease(iterator) }
@@ -90,6 +111,12 @@ public final class GPUProbe: @unchecked Sendable {
                    let mb = numberValue(vramRef), mb > 0 {
                     memTotal = UInt64(mb) * 1024 * 1024
                 }
+
+                #if arch(arm64)
+                if wantProcesses {
+                    collectClients(from: service, into: &currentClients)
+                }
+                #endif
             }
         }
 
@@ -100,6 +127,70 @@ public final class GPUProbe: @unchecked Sendable {
         let report = SharedIOReport.shared.sample()
         if !foundUtil, let active = report?.gpuActiveRatio {
             utilization = active
+        }
+
+        var topProcesses: [ProcessEntry] = []
+        var shouldFireBaselineSeeded = false
+        #if arch(arm64)
+        if wantProcesses {
+            let now = stat_monotonic_seconds()
+            let previousSnapshot: [UInt64: GPUClientSample]
+            let dt: Double
+            lock.lock()
+            previousSnapshot = prevClients
+            dt = lastClientSampleTime > -100 ? (now - lastClientSampleTime) : 0
+            shouldFireBaselineSeeded = previousSnapshot.isEmpty && !currentClients.isEmpty
+            prevClients = currentClients
+            lastClientSampleTime = now
+            lock.unlock()
+
+            if !previousSnapshot.isEmpty && dt > 0.05 && dt <= 15.0 {
+                let perPID = Self.computeGPUProcessDeltas(previous: previousSnapshot, current: currentClients, dt: dt)
+                if !perPID.isEmpty {
+                    let ownerMap = ProcessSampler.shared.resolveProcessOwners(combineByApp: combineProcesses)
+                    struct GroupedGPU {
+                        var pid: Int32
+                        var name: String
+                        var gpuPercent: Double
+                        var count: Int
+                    }
+                    var grouped: [Int32: GroupedGPU] = [:]
+                    for (pid, info) in perPID {
+                        let owner = ownerMap[pid]
+                        let ownerPID = owner?.pid ?? pid
+                        let ownerName = owner?.name ?? info.name
+                        if var existing = grouped[ownerPID] {
+                            existing.gpuPercent += info.gpuPercent
+                            existing.count += 1
+                            grouped[ownerPID] = existing
+                        } else {
+                            grouped[ownerPID] = GroupedGPU(
+                                pid: ownerPID,
+                                name: ownerName,
+                                gpuPercent: info.gpuPercent,
+                                count: 1
+                            )
+                        }
+                    }
+                    topProcesses = grouped.values
+                        .filter { $0.gpuPercent >= 0.05 }
+                        .sorted { $0.gpuPercent > $1.gpuPercent }
+                        .prefix(15)
+                        .map { g in
+                            let label = g.count > 1 ? "\(g.name) (\(g.count))" : g.name
+                            return ProcessEntry(
+                                pid: g.pid,
+                                name: label,
+                                gpuPercent: min(100.0, g.gpuPercent)
+                            )
+                        }
+                }
+            }
+        }
+        #endif
+
+        if shouldFireBaselineSeeded {
+            onBaselineSeeded?()
         }
 
         let resolvedName: String
@@ -132,8 +223,83 @@ public final class GPUProbe: @unchecked Sendable {
             powerWatts: report?.gpuPowerWatts,
             anePowerWatts: report?.anePowerWatts,
             dramPowerWatts: report?.dramPowerWatts,
-            packagePowerWatts: report?.packagePowerWatts
+            packagePowerWatts: report?.packagePowerWatts,
+            topProcesses: topProcesses
         )
+    }
+
+    // MARK: - Pure IOKit IOAccelerator Client Usage (Zero Subprocesses)
+
+    private func collectClients(from accelerator: io_object_t, into out: inout [UInt64: GPUClientSample]) {
+        var children: io_iterator_t = 0
+        guard IORegistryEntryGetChildIterator(accelerator, kIOServicePlane, &children) == KERN_SUCCESS, children != 0 else {
+            return
+        }
+        defer { IOObjectRelease(children) }
+
+        while true {
+            let child = IOIteratorNext(children)
+            if child == 0 { break }
+            defer { IOObjectRelease(child) }
+
+            var entryID: UInt64 = 0
+            guard IORegistryEntryGetRegistryEntryID(child, &entryID) == KERN_SUCCESS else { continue }
+            var propsRef: Unmanaged<CFMutableDictionary>?
+            guard IORegistryEntryCreateCFProperties(child, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+                  let props = propsRef?.takeRetainedValue() as? [String: Any],
+                  let sample = Self.parseClient(props) else {
+                continue
+            }
+            out[entryID] = sample
+        }
+    }
+
+    internal static func parseClient(_ properties: [String: Any]) -> GPUClientSample? {
+        guard let creator = properties["IOUserClientCreator"] as? String,
+              creator.hasPrefix("pid "),
+              let queues = properties["AppUsage"] as? [[String: Any]] else {
+            return nil
+        }
+        let parts = creator.dropFirst(4).split(separator: ",", maxSplits: 1)
+        guard let pidPart = parts.first,
+              let pid = Int32(pidPart.trimmingCharacters(in: .whitespaces)),
+              pid > 0 else {
+            return nil
+        }
+        var totalTime: UInt64 = 0
+        var foundTime = false
+        for queue in queues {
+            if let num = queue["accumulatedGPUTime"] as? NSNumber {
+                totalTime &+= num.uint64Value
+                foundTime = true
+            }
+        }
+        guard foundTime else { return nil }
+        let name = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : "pid \(pid)"
+        return GPUClientSample(pid: pid, name: name.isEmpty ? "pid \(pid)" : name, gpuTimeNanos: totalTime)
+    }
+
+    internal static func computeGPUProcessDeltas(
+        previous: [UInt64: GPUClientSample],
+        current: [UInt64: GPUClientSample],
+        dt: Double
+    ) -> [Int32: (name: String, gpuPercent: Double)] {
+        guard dt > 0.05 else { return [:] }
+        let denom = dt * 1_000_000_000.0
+        var perPID: [Int32: (name: String, gpuPercent: Double)] = [:]
+        for (entryID, curr) in current {
+            guard let prev = previous[entryID], prev.pid == curr.pid else { continue }
+            guard curr.gpuTimeNanos >= prev.gpuTimeNanos else { continue }
+            let deltaNanos = Double(curr.gpuTimeNanos - prev.gpuTimeNanos)
+            let pct = (deltaNanos / denom) * 100.0
+            guard pct.isFinite, pct > 0 else { continue }
+            if let existing = perPID[curr.pid] {
+                perPID[curr.pid] = (existing.name, min(100.0, existing.gpuPercent + pct))
+            } else {
+                perPID[curr.pid] = (curr.name, min(100.0, pct))
+            }
+        }
+        return perPID
     }
 
     private func readModelName(service: io_object_t) -> String? {

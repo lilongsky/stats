@@ -406,4 +406,14 @@ struct RendererTests {
         let sOut = renderer.renderIfDirty(module: .sensors, config: sensorCfg, snapshot: snapSensor, series: [45, 50, 55], appConfig: cfg, compact: true, backingScaleFactor: 2, isDarkMenuBar: true, paused: false)
         #expect(sOut != nil)
     }
+
+    @Test("GlobalHotKeyManager converts NSEvent modifiers and formats Carbon shortcuts")
+    func globalHotKeyFormattingAndModifiers() {
+        let mods = GlobalHotKeyManager.carbonModifiers(from: [.command, .option])
+        #expect(mods == 0x0900)
+        #expect(GlobalHotKeyManager.hasPrimaryModifier(mods))
+        #expect(!GlobalHotKeyManager.hasPrimaryModifier(GlobalHotKeyManager.carbonModifiers(from: [.shift])))
+        #expect(GlobalHotKeyManager.formatShortcut(keyCode: 1, carbonModifiers: mods) == "⌥⌘S")
+        #expect(GlobalHotKeyManager.formatShortcut(keyCode: 49, carbonModifiers: GlobalHotKeyManager.carbonModifiers(from: [.control, .shift])) == "⌃⇧Space")
+    }
 }

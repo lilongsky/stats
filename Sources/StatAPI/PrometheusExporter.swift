@@ -298,6 +298,9 @@ public enum PrometheusExporter {
         case .critical: pressureValue = 2
         }
         b.add(family: "stat_ram_pressure_level", help: "Memory pressure level (0=normal, 1=warn, 2=critical).", value: pressureValue)
+        if let pct = ram.pressurePercent {
+            b.add(family: "stat_ram_pressure_ratio", help: "Memory pressure ratio (0..1) derived from kern.memorystatus_level.", unit: "ratio", value: Double(pct) / 100.0)
+        }
     }
 
     private static func renderDisk(_ disk: DiskSnapshot, into b: inout Builder) {

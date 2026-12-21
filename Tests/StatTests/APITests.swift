@@ -14,7 +14,7 @@ struct APITests {
             architecture: "arm64",
             cpu: CPUSnapshot(totalRatio: 0.25, userRatio: 0.15, systemRatio: 0.10, idleRatio: 0.75, perCore: [0.2, 0.3], load1: 1.5, load5: 1.2, load15: 1.0, frequencyMHz: 2400, powerWatts: 4.5, uptimeSeconds: 3600, coreCount: 10),
             gpu: GPUSnapshot(name: "Apple M4", utilizationRatio: 0.12, renderRatio: 0.10, tilerRatio: 0.05, memoryUsedBytes: 1_000_000, memoryTotalBytes: 8_000_000, powerWatts: 1.2, anePowerWatts: 0.1),
-            ram: RAMSnapshot(usedBytes: 8_000_000_000, activeBytes: 4_000_000_000, wiredBytes: 2_000_000_000, compressedBytes: 2_000_000_000, freeBytes: 8_000_000_000, totalBytes: 16_000_000_000, appBytes: 4_000_000_000, cacheBytes: 1_000_000_000, swapUsedBytes: 0, swapTotalBytes: 0, pressureLevel: .normal),
+            ram: RAMSnapshot(usedBytes: 8_000_000_000, activeBytes: 4_000_000_000, wiredBytes: 2_000_000_000, compressedBytes: 2_000_000_000, freeBytes: 8_000_000_000, totalBytes: 16_000_000_000, appBytes: 4_000_000_000, cacheBytes: 1_000_000_000, swapUsedBytes: 0, swapTotalBytes: 0, pressureLevel: .normal, pressurePercent: 35),
             disk: DiskSnapshot(volumes: [VolumeMetrics(id: "root", name: "Macintosh HD", mountPoint: "/", totalBytes: 500_000_000_000, freeBytes: 200_000_000_000)], readBytesPerSec: 1024, writeBytesPerSec: 2048),
             net: NetSnapshot(interfaceName: "en0", displayName: "Wi-Fi", isUp: true, isWiFi: true, ssid: "TestNet", localIPv4: "192.168.1.2", rxBytesPerSec: 4096, txBytesPerSec: 2048, totalRxBytes: 100_000, totalTxBytes: 50_000),
             battery: BatterySnapshot(present: true, chargeRatio: 0.85, isCharging: false, isPluggedIn: true, healthRatio: 0.96, cycleCount: 42, temperatureC: 31.2, powerWatts: 5.0),
@@ -32,6 +32,7 @@ struct APITests {
         #expect(prom.contains("# TYPE"))
         #expect(prom.contains("stat_host_info"))
         #expect(prom.contains("stat_cpu_"))
+        #expect(prom.contains("stat_ram_pressure_ratio 0.35"))
         #expect(!prom.hasSuffix("# EOF\n"))
 
         let om = PrometheusExporter.render(snapshot: snap, openMetrics: true)

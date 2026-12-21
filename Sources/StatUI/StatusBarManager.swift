@@ -107,6 +107,15 @@ public final class StatusBarManager: NSObject, @unchecked Sendable {
         statusItems[module]?.button
     }
 
+    @discardableResult
+    public func togglePopover(for module: ModuleID) -> Bool {
+        guard let item = statusItems[module], item.isVisible, let button = item.button else {
+            return false
+        }
+        popoverController.toggle(module: module, relativeTo: button)
+        return true
+    }
+
     public func dumpStatusDiagnostics() {
         for module in ModuleID.allCases {
             guard let item = statusItems[module] else { continue }

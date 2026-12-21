@@ -469,4 +469,106 @@ struct CoreTests {
         #expect(entries[1].name == "Google Chrome")
         #expect(entries[1].rxBytesPerSec == 50.0)
     }
+
+    @Test("Apple M5/M6 SMC CPU temperature keys are classified as CPU sensors")
+    func m5m6SMCCPUTemperatureKeys() {
+        for key in ["Tp07", "Tp0E", "Tp0G", "Tp0I", "Tp0d", "Tp0g", "Tp0m", "Te07", "Te08", "Te09", "Te0c", "Te0h", "Te0i"] {
+            #expect(SensorsProbe.isCPUTemperatureSensor(name: key, key: key), "Expected \(key) to be classified as CPU sensor")
+        }
+        #expect(!SensorsProbe.isCPUTemperatureSensor(name: "GPU Die", key: "Tg0D"))
+        #expect(!SensorsProbe.isCPUTemperatureSensor(name: "NAND CH0 temp", key: "TH0P"))
+    }
+
+    @Test("BatteryProbe Apple Silicon charging power resolution prefers BatteryPower then V*I then PPBR")
+    func arm64BatteryPowerResolution() {
+        // Charging with BatteryData["BatteryPower"] (mW -> W) beats low PPBR
+        let p1 = BatteryProbe.resolveArm64BatteryPowerWatts(
+            isCharging: true,
+            batteryDataPowerMW: 45_600,
+            voltageV: 12.0,
+            amperageA: 3.0,
+            smcPPBR: 12.0
+        )
+        #expect(p1 == 45.6)
+
+        // Charging without BatteryPower uses V * I over low PPBR
+        let p2 = BatteryProbe.resolveArm64BatteryPowerWatts(
+            isCharging: true,
+            batteryDataPowerMW: nil,
+            voltageV: 12.5,
+            amperageA: 2.0,
+            smcPPBR: 8.0
+        )
+        #expect(p2 == 25.0)
+
+        // Discharging prefers PPBR when valid
+        let p3 = BatteryProbe.resolveArm64BatteryPowerWatts(
+            isCharging: false,
+            batteryDataPowerMW: 40_000,
+            voltageV: 12.0,
+            amperageA: -1.0,
+            smcPPBR: -14.2
+        )
+        #expect(p3 == -14.2)
+
+        // Discharging falls back to V * I when PPBR missing
+        let p4 = BatteryProbe.resolveArm64BatteryPowerWatts(
+            isCharging: false,
+            batteryDataPowerMW: nil,
+            voltageV: 11.5,
+            amperageA: -2.0,
+            smcPPBR: nil
+        )
+        #expect(p4 == -23.0)
+    }
+
+    @Test("GPUProbe parses IOAccelerator AppUsage clients and computes delta percentages")
+    func gpuClientParsingAndDelta() {
+        let props: [String: Any] = [
+            "IOUserClientCreator": "pid 4242, WindowServer",
+            "AppUsage": [
+                ["accumulatedGPUTime": NSNumber(value: UInt64(1_000_000_000))],
+                ["accumulatedGPUTime": NSNumber(value: UInt64(500_000_000))],
+            ],
+        ]
+        let parsed = GPUProbe.parseClient(props)
+        #expect(parsed?.pid == 4242)
+        #expect(parsed?.name == "WindowServer")
+        #expect(parsed?.gpuTimeNanos == 1_500_000_000)
+
+        #expect(GPUProbe.parseClient(["IOUserClientCreator": "invalid"]) == nil)
+
+        let prev: [UInt64: GPUProbe.GPUClientSample] = [
+            10: GPUProbe.GPUClientSample(pid: 4242, name: "WindowServer", gpuTimeNanos: 1_000_000_000),
+            11: GPUProbe.GPUClientSample(pid: 4242, name: "WindowServer", gpuTimeNanos: 500_000_000),
+        ]
+        let curr: [UInt64: GPUProbe.GPUClientSample] = [
+            10: GPUProbe.GPUClientSample(pid: 4242, name: "WindowServer", gpuTimeNanos: 1_500_000_000),
+            11: GPUProbe.GPUClientSample(pid: 4242, name: "WindowServer", gpuTimeNanos: 750_000_000),
+        ]
+        let deltas = GPUProbe.computeGPUProcessDeltas(previous: prev, current: curr, dt: 2.0)
+        // (0.5s + 0.25s) / 2.0s * 100% = 37.5%
+        #expect(deltas[4242]?.gpuPercent == 37.5)
+    }
+
+    @Test("Backward-compatible Codable decoding for new snapshot and hotkey config fields")
+    func codableBackwardCompatibility() throws {
+        let legacyProc = try JSONDecoder().decode(ProcessEntry.self, from: Data("{\"pid\":1,\"name\":\"launchd\"}".utf8))
+        #expect(legacyProc.gpuPercent == 0)
+
+        let legacyGPU = try JSONDecoder().decode(GPUSnapshot.self, from: Data("{\"name\":\"M6\"}".utf8))
+        #expect(legacyGPU.topProcesses.isEmpty)
+
+        let legacyRAM = try JSONDecoder().decode(RAMSnapshot.self, from: Data("{\"usedBytes\":10,\"totalBytes\":100}".utf8))
+        #expect(legacyRAM.pressurePercent == nil)
+
+        let legacyVol = try JSONDecoder().decode(VolumeMetrics.self, from: Data("{\"id\":\"disk0\",\"name\":\"HD\",\"mountPoint\":\"/\",\"totalBytes\":100,\"freeBytes\":50}".utf8))
+        #expect(legacyVol.readBytesPerSec == nil)
+        #expect(legacyVol.writeBytesPerSec == nil)
+
+        let legacyCfg = try JSONDecoder().decode(AppConfig.self, from: Data("{}".utf8))
+        #expect(!legacyCfg.globalHotKey.enabled)
+        #expect(legacyCfg.globalHotKey.target == "overview")
+        #expect(legacyCfg.globalHotKey.carbonModifiers == 0x0900)
+    }
 }

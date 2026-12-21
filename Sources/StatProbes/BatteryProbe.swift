@@ -146,15 +146,34 @@ public final class BatteryProbe: @unchecked Sendable {
                     amperageA = Double(signedMA) / 1000.0
                 }
 
-                if let v = voltageV, let a = amperageA {
-                    powerWatts = v * a
+                if !isCharging, let chargingProp = readProperty(service, key: "IsCharging") as? Bool {
+                    isCharging = chargingProp
+                }
+                if !isPluggedIn, let extProp = readProperty(service, key: "ExternalConnected") as? Bool {
+                    isPluggedIn = extProp
+                }
+                if powerSource == nil {
+                    powerSource = isPluggedIn ? (kIOPSACPowerValue as String) : (kIOPSBatteryPowerValue as String)
                 }
 
+                let calculatedPower: Double? = {
+                    guard let v = voltageV, let a = amperageA else { return nil }
+                    return v * a
+                }()
+
                 #if arch(arm64)
-                var ppbr = 0.0
-                if stat_smc_read_double("PPBR", &ppbr), ppbr.isFinite, abs(ppbr) > 0.01, ppbr >= -150.0, ppbr <= 150.0 {
-                    powerWatts = ppbr
-                }
+                var ppbrRaw = 0.0
+                let smcPPBR: Double? = stat_smc_read_double("PPBR", &ppbrRaw) ? ppbrRaw : nil
+                let batteryDataPowerMW = (batteryData?["BatteryPower"] as? NSNumber)?.int64Value
+                powerWatts = Self.resolveArm64BatteryPowerWatts(
+                    isCharging: isCharging,
+                    batteryDataPowerMW: batteryDataPowerMW,
+                    voltageV: voltageV,
+                    amperageA: amperageA,
+                    smcPPBR: smcPPBR
+                )
+                #else
+                powerWatts = calculatedPower
                 #endif
 
                 if let adapter = readProperty(service, key: "AdapterDetails") as? [String: Any] {
@@ -167,16 +186,6 @@ public final class BatteryProbe: @unchecked Sendable {
                     if let ma = numberValue(adapter["Current"]), ma > 0 {
                         adapterCurrentMA = Int(ma.rounded())
                     }
-                }
-
-                if !isCharging, let chargingProp = readProperty(service, key: "IsCharging") as? Bool {
-                    isCharging = chargingProp
-                }
-                if !isPluggedIn, let extProp = readProperty(service, key: "ExternalConnected") as? Bool {
-                    isPluggedIn = extProp
-                }
-                if powerSource == nil {
-                    powerSource = isPluggedIn ? (kIOPSACPowerValue as String) : (kIOPSBatteryPowerValue as String)
                 }
 
                 if let chargerData = readProperty(service, key: "ChargerData") as? [String: Any] {
@@ -196,8 +205,13 @@ public final class BatteryProbe: @unchecked Sendable {
 
                 if isPluggedIn {
                     var pdtr = 0.0
-                    if stat_smc_read_double("PDTR", &pdtr), pdtr.isFinite, pdtr >= 0.1, pdtr <= 250.0 {
+                    if stat_smc_read_double("PDTR", &pdtr), pdtr.isFinite, pdtr >= 0.05, pdtr <= 400.0 {
                         adapterPowerWatts = pdtr
+                    } else {
+                        var pd0r = 0.0
+                        if stat_smc_read_double("PD0R", &pd0r), pd0r.isFinite, pd0r >= 0.05, pd0r <= 400.0 {
+                            adapterPowerWatts = pd0r
+                        }
                     }
                 }
 
@@ -248,6 +262,38 @@ public final class BatteryProbe: @unchecked Sendable {
             adapterCurrentMA: adapterCurrentMA,
             topProcesses: topProcesses
         )
+    }
+
+    /// Apple Silicon charging power resolution matching upstream exelban/stats (#3776):
+    /// SMC `PPBR` reads low while charging, so prefer `BatteryData["BatteryPower"]` (mW -> W)
+    /// or `V * I` while charging; keep `PPBR` when discharging or idle.
+    internal static func resolveArm64BatteryPowerWatts(
+        isCharging: Bool,
+        batteryDataPowerMW: Int64?,
+        voltageV: Double?,
+        amperageA: Double?,
+        smcPPBR: Double?
+    ) -> Double? {
+        let validPPBR = smcPPBR.flatMap { v -> Double? in
+            (v.isFinite && abs(v) > 0.01 && v >= -150.0 && v <= 150.0) ? v : nil
+        }
+        let calculatedPower: Double? = {
+            guard let v = voltageV, let a = amperageA else { return nil }
+            let p = v * a
+            return p.isFinite ? p : nil
+        }()
+
+        if isCharging {
+            if let mw = batteryDataPowerMW, mw > 0 {
+                return Double(mw) / 1000.0
+            }
+            if let v = voltageV, let a = amperageA, v > 0, a > 0 {
+                let p = v * a
+                if p.isFinite { return p }
+            }
+            return validPPBR ?? calculatedPower
+        }
+        return validPPBR ?? calculatedPower
     }
 
     private func readProperty(_ service: io_object_t, key: String) -> Any? {

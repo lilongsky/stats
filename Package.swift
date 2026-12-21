@@ -86,6 +86,7 @@ let package = Package(
             path: "Sources/StatUI",
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("Carbon"),
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("CoreText"),
                 .linkedFramework("QuartzCore"),

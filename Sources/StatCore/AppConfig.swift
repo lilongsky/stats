@@ -332,6 +332,37 @@ public struct WorldClockConfig: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public struct GlobalHotKeyConfig: Codable, Sendable, Equatable {
+    public var enabled: Bool
+    public var keyCode: UInt32
+    public var carbonModifiers: UInt32
+    public var target: String // "overview" or ModuleID.rawValue
+
+    public init(
+        enabled: Bool = false,
+        keyCode: UInt32 = 1,          // ANSI 'S'
+        carbonModifiers: UInt32 = 0x0900, // cmdKey (0x0100) | optionKey (0x0800) => ⌥⌘S
+        target: String = "overview"
+    ) {
+        self.enabled = enabled
+        self.keyCode = keyCode
+        self.carbonModifiers = carbonModifiers
+        self.target = target
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, keyCode, carbonModifiers, target
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        self.keyCode = try c.decodeIfPresent(UInt32.self, forKey: .keyCode) ?? 1
+        self.carbonModifiers = try c.decodeIfPresent(UInt32.self, forKey: .carbonModifiers) ?? 0x0900
+        self.target = try c.decodeIfPresent(String.self, forKey: .target) ?? "overview"
+    }
+}
+
 public struct AppConfig: Codable, Sendable, Equatable {
     public var modules: [String: ModuleConfig]
     public var compactMode: Bool
@@ -341,6 +372,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public var history: HistoryConfig
     public var api: APIConfig
     public var fanControlEnabled: Bool
+    public var globalHotKey: GlobalHotKeyConfig
     public var clocks: [WorldClockConfig]
     public var clockStackMode: ClockStackMode
     public var clockAlignment: ClockAlignment
@@ -373,6 +405,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         history: HistoryConfig = HistoryConfig(),
         api: APIConfig = APIConfig(),
         fanControlEnabled: Bool = false,
+        globalHotKey: GlobalHotKeyConfig = GlobalHotKeyConfig(),
         clocks: [WorldClockConfig] = AppConfig.defaultClocks(),
         clockStackMode: ClockStackMode = .twoRows,
         clockAlignment: ClockAlignment = .center,
@@ -390,6 +423,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.history = history
         self.api = api
         self.fanControlEnabled = fanControlEnabled
+        self.globalHotKey = globalHotKey
         self.clocks = clocks
         self.clockStackMode = clockStackMode
         self.clockAlignment = clockAlignment
@@ -402,7 +436,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case modules, compactMode, showCalendarWeekNumbers, lowPowerThrottling
-        case language, history, api, fanControlEnabled, clocks
+        case language, history, api, fanControlEnabled, globalHotKey, clocks
         case clockStackMode, clockAlignment, clockMonospacedFont
         case selectedSensorKey, migratedFromStatsCompact, legacyMigrationVersion, hasCompletedOnboarding
     }
@@ -417,6 +451,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.history = try c.decodeIfPresent(HistoryConfig.self, forKey: .history) ?? HistoryConfig()
         self.api = try c.decodeIfPresent(APIConfig.self, forKey: .api) ?? APIConfig()
         self.fanControlEnabled = try c.decodeIfPresent(Bool.self, forKey: .fanControlEnabled) ?? false
+        self.globalHotKey = try c.decodeIfPresent(GlobalHotKeyConfig.self, forKey: .globalHotKey) ?? GlobalHotKeyConfig()
         self.clocks = try c.decodeIfPresent([WorldClockConfig].self, forKey: .clocks) ?? AppConfig.defaultClocks()
         self.clockStackMode = try c.decodeIfPresent(ClockStackMode.self, forKey: .clockStackMode) ?? .twoRows
         self.clockAlignment = try c.decodeIfPresent(ClockAlignment.self, forKey: .clockAlignment) ?? .center
@@ -447,7 +482,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
             ModuleID.gpu.rawValue: ModuleConfig(
                 enabled: true, widgetStyle: .lineChart, intervalSeconds: 2, recordHistory: true,
                 shortcuts: AppShortcutSlot.defaultShortcuts(for: .gpu),
-                colorMode: .utilization, customDimension: 0, showLabel: false, showValue: true, boxStyle: true
+                colorMode: .utilization, customDimension: 0, showLabel: false, showValue: true, boxStyle: true,
+                topProcessCount: 5
             ),
             ModuleID.ram.rawValue: ModuleConfig(
                 enabled: true, widgetStyle: .pieChart, intervalSeconds: 2, recordHistory: true,

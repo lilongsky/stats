@@ -44,6 +44,8 @@ private final class StatAppDelegate: NSObject, NSApplicationDelegate {
     private var telemetryAdapter: ProbeTelemetryAdapter!
     private var apiServer: LocalAPIServer!
     private var statusBarManager: StatusBarManager!
+    private let globalHotKeyManager = GlobalHotKeyManager()
+    private var lastAppliedHotKeyConfig: GlobalHotKeyConfig?
 
     private var settingsWindowController: SettingsWindowController?
     private var historyWindowController: HistoryWindowController?
@@ -91,14 +93,20 @@ private final class StatAppDelegate: NSObject, NSApplicationDelegate {
         // Wire decoupled UI actions (zero compile-time coupling inside StatUI).
         let actions = currentUIActions()
 
-        // Observe API / power / fan config changes (sync fan listener on main thread to avoid races).
+        // Observe API / power / fan / hotkey config changes (sync fan listener & hotkey on main thread to avoid races).
         apiConfigObserverID = configStore.addObserver { [weak self] updated in
             self?.historyStore.configure(retentionDays: updated.history.retentionDays, maxDatabaseBytes: updated.history.maxDatabaseBytes)
             self?.scheduler.setLowPowerThrottlingEnabled(updated.lowPowerThrottling)
             self?.applyAPIConfig(updated.api)
             let fanEnabled = updated.fanControlEnabled
+            let hotKeyCfg = updated.globalHotKey
             DispatchQueue.main.async { [weak self] in
-                self?.syncFanControlSubscription(enabled: fanEnabled)
+                guard let self else { return }
+                self.syncFanControlSubscription(enabled: fanEnabled)
+                if self.lastAppliedHotKeyConfig != hotKeyCfg {
+                    self.lastAppliedHotKeyConfig = hotKeyCfg
+                    self.globalHotKeyManager.apply(config: hotKeyCfg)
+                }
             }
         }
 
@@ -120,6 +128,27 @@ private final class StatAppDelegate: NSObject, NSApplicationDelegate {
 
         // Start probes & coalesced scheduler.
         probeRegistry.start()
+
+        // Permissionless Carbon global hotkey (zero Accessibility prompt).
+        globalHotKeyManager.onTrigger = { [weak self] target in
+            guard let self else { return }
+            if target == "overview" {
+                if let win = self.settingsWindowController?.window, win.isVisible, NSApp.isActive,
+                   self.settingsWindowController?.currentSectionIdentifier == "overview" {
+                    win.performClose(nil)
+                } else {
+                    self.openSettings(section: "overview")
+                }
+            } else if let mod = ModuleID(rawValue: target) {
+                if !(self.statusBarManager?.togglePopover(for: mod) ?? false) {
+                    self.openSettings(section: "overview")
+                }
+            } else {
+                self.openSettings(section: "overview")
+            }
+        }
+        lastAppliedHotKeyConfig = cfg.globalHotKey
+        globalHotKeyManager.apply(config: cfg.globalHotKey)
 
         // Optional headless test hooks for local verification of every window & popover.
         if env["STAT_TEST_OPEN_SETTINGS"] == "1" {
@@ -157,6 +186,7 @@ private final class StatAppDelegate: NSObject, NSApplicationDelegate {
         historyWindowController = nil
         onboardingWindowController?.close()
         onboardingWindowController = nil
+        globalHotKeyManager.stop()
         statusBarManager?.stop()
         apiServer?.stop()
         probeRegistry?.stop()

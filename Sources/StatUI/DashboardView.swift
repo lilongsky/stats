@@ -230,7 +230,9 @@ private final class DashboardCardView: NSView {
         case .ram:
             guard let ram = snapshot.ram else { primaryLabel.stringValue = "--"; return }
             primaryLabel.stringValue = HIGTheme.formatPercent(ram.usedRatio, decimals: 1)
-            detailLabel.stringValue = "\(HIGTheme.formatBytes(ram.usedBytes)) / \(HIGTheme.formatBytes(ram.totalBytes))"
+            let pLabel = L("ram.pressure.\(ram.pressureLevel.rawValue)")
+            let pressureText = ram.pressurePercent.map { " · \(pLabel) \($0)%" } ?? ""
+            detailLabel.stringValue = "\(HIGTheme.formatBytes(ram.usedBytes)) / \(HIGTheme.formatBytes(ram.totalBytes))\(pressureText)"
             sparkline.mode = .line
             sparkline.maxScale = 1.0
             sparkline.primaryValues = TelemetrySeriesHelper.firstSeries(in: store, keys: ["ram.used", "ram"], fallback: Float(ram.usedRatio))

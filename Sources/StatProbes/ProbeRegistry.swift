@@ -67,6 +67,17 @@ public final class ProbeRegistry: @unchecked Sendable {
         lock.unlock()
 
         diskProbe.start()
+        gpuProbe.onBaselineSeeded = { [weak self] in
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                let gpuOpen = self.popoverOpenModules.contains(.gpu)
+                self.lock.unlock()
+                if gpuOpen {
+                    self.scheduler.setDemands(module: .gpu, updates: [], triggerImmediate: true)
+                }
+            }
+        }
         netProbe.onAsyncUpdate = { [weak self] in
             guard let self else { return }
             let includeProcesses = self.scheduler.demand(for: .net).contains(.processesRequested)
@@ -210,6 +221,9 @@ public final class ProbeRegistry: @unchecked Sendable {
             updates.append((.processesRequested, shouldRequestProcesses))
         }
         scheduler.setDemands(module: module, updates: updates, triggerImmediate: open)
+        if module == .gpu && !open {
+            gpuProbe.resetProcessBaselines()
+        }
         if !anyProcessesNeeded {
             ProcessSampler.shared.reset()
         }
@@ -258,6 +272,7 @@ public final class ProbeRegistry: @unchecked Sendable {
     public func handleSystemWake() {
         netProbe.resetCounterBaseline()
         diskProbe.resetIOBaselines()
+        gpuProbe.resetProcessBaselines()
         SharedIOReport.shared.reset()
         ProcessSampler.shared.reset()
         scheduler.runOnceAsync()
@@ -339,7 +354,7 @@ public final class ProbeRegistry: @unchecked Sendable {
             )
 
         case .gpu:
-            let snap = gpuProbe.sample(demand: demand, temperatureC: gpuTemp)
+            let snap = gpuProbe.sample(demand: demand, temperatureC: gpuTemp, combineProcesses: mc.combineProcesses)
             snapshotStore.update(
                 { $0.gpu = snap },
                 series: [("gpu.util", Float(snap.utilizationRatio))]
@@ -377,11 +392,14 @@ public final class ProbeRegistry: @unchecked Sendable {
                 series: [("ram.used", Float(snap.usedRatio))]
             )
             if shouldRecordHistory {
-                let metrics = [
+                var metrics = [
                     HistoryMetric(id: "used", name: "Used", unit: "%", value: snap.usedRatio * 100),
                     HistoryMetric(id: "used_bytes", name: "Used Bytes", unit: "B", value: Double(snap.usedBytes)),
                     HistoryMetric(id: "swap_bytes", name: "Swap Bytes", unit: "B", value: Double(snap.swapUsedBytes)),
                 ]
+                if let pct = snap.pressurePercent {
+                    metrics.append(HistoryMetric(id: "pressure", name: "Pressure", unit: "%", value: Double(pct)))
+                }
                 historyStore.record(module: module.rawValue, metrics: metrics, at: now)
             }
             evaluateThreshold(
@@ -557,6 +575,6 @@ public final class ProbeRegistry: @unchecked Sendable {
     }
 
     private static func supportsProcesses(_ module: ModuleID) -> Bool {
-        module == .cpu || module == .ram || module == .disk || module == .net || module == .battery
+        module == .cpu || module == .gpu || module == .ram || module == .disk || module == .net || module == .battery
     }
 }

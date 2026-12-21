@@ -12,6 +12,7 @@ public final class DiskProbe: @unchecked Sendable {
         let isExternal: Bool
         let connectionType: String?
         let deviceModel: String?
+        let driverEntryIDs: [UInt64]
     }
 
     private final class CallbackBox: @unchecked Sendable {
@@ -197,6 +198,29 @@ public final class DiskProbe: @unchecked Sendable {
 
         let io = sampleBlockIO(now: now)
 
+        // Attach aggregated per-volume R/W throughput from each volume's ancestor IOBlockStorageDriver(s)
+        // (supports single internal/external drives, external APFS containers, and multi-driver Fusion Drives).
+        if io.hasDeltas {
+            for i in volumes.indices {
+                let driverIDs = cachedList.first(where: { $0.id == volumes[i].id })?.driverEntryIDs ?? []
+                guard !driverIDs.isEmpty else { continue }
+                var matched = false
+                var vRead = 0.0
+                var vWrite = 0.0
+                for dID in driverIDs {
+                    if let pair = io.ratesByDriverID[dID] {
+                        matched = true
+                        vRead += pair.readRate
+                        vWrite += pair.writeRate
+                    }
+                }
+                if matched {
+                    volumes[i].readBytesPerSec = vRead
+                    volumes[i].writeBytesPerSec = vWrite
+                }
+            }
+        }
+
         let topProcesses: [ProcessEntry] = demand.contains(.processesRequested)
             ? ProcessSampler.shared.topProcesses(limit: 15, sortBy: .diskIO, combineByApp: combineProcesses)
             : []
@@ -243,13 +267,15 @@ public final class DiskProbe: @unchecked Sendable {
         let connType = desc[kDADiskDescriptionDeviceProtocolKey as String] as? String
         let devModel = (desc[kDADiskDescriptionDeviceModelKey as String] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        let driverIDs = Self.resolveStorageDriverEntryIDs(disk: disk, bsdName: bsdName)
         let entry = CachedVolume(
             id: bsdName,
             name: name,
             mountPoint: mountPath,
             isExternal: isExternal,
             connectionType: connType,
-            deviceModel: devModel
+            deviceModel: devModel,
+            driverEntryIDs: driverIDs
         )
 
         lock.lock()
@@ -307,7 +333,7 @@ public final class DiskProbe: @unchecked Sendable {
             includingResourceValuesForKeys: keys,
             options: [.skipHiddenVolumes]
         ) else {
-            return [CachedVolume(id: "root", name: "Macintosh HD", mountPoint: "/", isExternal: false, connectionType: nil, deviceModel: nil)]
+            return [CachedVolume(id: "root", name: "Macintosh HD", mountPoint: "/", isExternal: false, connectionType: nil, deviceModel: nil, driverEntryIDs: resolveStorageDriverEntryIDs(mountPoint: "/"))]
         }
 
         var result: [CachedVolume] = []
@@ -320,10 +346,20 @@ public final class DiskProbe: @unchecked Sendable {
             let isExternal = (vals?.volumeIsInternal == false)
                 || (vals?.volumeIsEjectable == true)
                 || (vals?.volumeIsRemovable == true)
-            result.append(CachedVolume(id: path, name: name, mountPoint: path, isExternal: isExternal, connectionType: nil, deviceModel: nil))
+            let bsdName = bsdNameForMountPoint(path)
+            let driverIDs = resolveStorageDriverEntryIDs(mountPoint: path, knownBSDName: bsdName)
+            result.append(CachedVolume(
+                id: bsdName ?? path,
+                name: name,
+                mountPoint: path,
+                isExternal: isExternal,
+                connectionType: nil,
+                deviceModel: nil,
+                driverEntryIDs: driverIDs
+            ))
         }
         if !result.contains(where: { $0.mountPoint == "/" }) {
-            result.append(CachedVolume(id: "root", name: "Macintosh HD", mountPoint: "/", isExternal: false, connectionType: nil, deviceModel: nil))
+            result.append(CachedVolume(id: "root", name: "Macintosh HD", mountPoint: "/", isExternal: false, connectionType: nil, deviceModel: nil, driverEntryIDs: resolveStorageDriverEntryIDs(mountPoint: "/")))
         }
         return result
     }
@@ -351,6 +387,8 @@ public final class DiskProbe: @unchecked Sendable {
         var totalWrite: UInt64 = 0
         var readIOPS: Double = 0
         var writeIOPS: Double = 0
+        var hasDeltas: Bool = false
+        var ratesByDriverID: [UInt64: (readRate: Double, writeRate: Double)] = [:]
     }
 
     private func sampleBlockIO(now: Double) -> BlockIOResult {
@@ -410,18 +448,26 @@ public final class DiskProbe: @unchecked Sendable {
         var writeRate = 0.0
         var readIOPS = 0.0
         var writeIOPS = 0.0
+        var hasDeltas = false
+        var ratesByDriverID: [UInt64: (readRate: Double, writeRate: Double)] = [:]
 
         if hasIOBaseline && dt > 0.05 && dt <= 3600.0 {
+            hasDeltas = true
             var dRead: UInt64 = 0
             var dWrite: UInt64 = 0
             var dReadOps: UInt64 = 0
             var dWriteOps: UInt64 = 0
             for (entryID, curr) in currentByEntry {
                 guard let prev = prevIOByEntry[entryID] else { continue }
-                if curr.read >= prev.read { dRead &+= (curr.read - prev.read) }
-                if curr.write >= prev.write { dWrite &+= (curr.write - prev.write) }
-                if curr.readOps >= prev.readOps { dReadOps &+= (curr.readOps - prev.readOps) }
-                if curr.writeOps >= prev.writeOps { dWriteOps &+= (curr.writeOps - prev.writeOps) }
+                let dr = curr.read >= prev.read ? (curr.read - prev.read) : 0
+                let dw = curr.write >= prev.write ? (curr.write - prev.write) : 0
+                let dro = curr.readOps >= prev.readOps ? (curr.readOps - prev.readOps) : 0
+                let dwo = curr.writeOps >= prev.writeOps ? (curr.writeOps - prev.writeOps) : 0
+                dRead &+= dr
+                dWrite &+= dw
+                dReadOps &+= dro
+                dWriteOps &+= dwo
+                ratesByDriverID[entryID] = (Double(dr) / dt, Double(dw) / dt)
             }
             readRate = Double(dRead) / dt
             writeRate = Double(dWrite) / dt
@@ -438,8 +484,92 @@ public final class DiskProbe: @unchecked Sendable {
             totalRead: totalRead,
             totalWrite: totalWrite,
             readIOPS: readIOPS,
-            writeIOPS: writeIOPS
+            writeIOPS: writeIOPS,
+            hasDeltas: hasDeltas,
+            ratesByDriverID: ratesByDriverID
         )
+    }
+
+    // MARK: - APFS / Multi-Driver Ancestor Resolution
+
+    private static func bsdNameForMountPoint(_ mountPoint: String) -> String? {
+        var fs = statfs()
+        let ok = mountPoint.withCString { statfs($0, &fs) == 0 }
+        guard ok else { return nil }
+        let devPath = withUnsafePointer(to: fs.f_mntfromname) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) {
+                String(cString: $0)
+            }
+        }
+        guard !devPath.isEmpty else { return nil }
+        let stripped = devPath.hasPrefix("/dev/") ? String(devPath.dropFirst(5)) : devPath
+        return stripped.isEmpty ? nil : stripped
+    }
+
+    private static func resolveStorageDriverEntryIDs(mountPoint: String, knownBSDName: String? = nil) -> [UInt64] {
+        guard let bsd = knownBSDName ?? bsdNameForMountPoint(mountPoint),
+              let session = DASessionCreate(kCFAllocatorDefault),
+              let disk = DADiskCreateFromBSDName(kCFAllocatorDefault, session, bsd) else {
+            return []
+        }
+        return resolveStorageDriverEntryIDs(disk: disk, bsdName: bsd)
+    }
+
+    private static func resolveStorageDriverEntryIDs(disk: DADisk, bsdName: String) -> [UInt64] {
+        var media = DADiskCopyIOMedia(disk)
+        if media == 0, let matching = IOBSDNameMatching(kIOMainPortDefault, 0, bsdName) {
+            media = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        }
+        guard media != 0 else { return [] }
+        defer { IOObjectRelease(media) }
+
+        // BFS up the kIOServicePlane ancestry to collect ALL IOBlockStorageDriver ancestors
+        // (handles internal APFS, external APFS containers, and multi-driver Fusion Drives).
+        var queue: [io_registry_entry_t] = []
+        IOObjectRetain(media)
+        queue.append(media)
+
+        var visitedEntries = Set<UInt64>()
+        var driverIDs: [UInt64] = []
+        var driverSet = Set<UInt64>()
+        var idx = 0
+        let maxNodes = 64
+
+        while idx < queue.count && idx < maxNodes {
+            let current = queue[idx]
+            idx += 1
+
+            var entryID: UInt64 = 0
+            if IORegistryEntryGetRegistryEntryID(current, &entryID) == KERN_SUCCESS {
+                if !visitedEntries.insert(entryID).inserted {
+                    continue
+                }
+                if IOObjectConformsTo(current, "IOBlockStorageDriver") != 0 {
+                    if driverSet.insert(entryID).inserted {
+                        driverIDs.append(entryID)
+                    }
+                    continue
+                }
+            }
+
+            var parents: io_iterator_t = 0
+            if IORegistryEntryGetParentIterator(current, kIOServicePlane, &parents) == KERN_SUCCESS, parents != 0 {
+                defer { IOObjectRelease(parents) }
+                while true {
+                    let parent = IOIteratorNext(parents)
+                    if parent == 0 { break }
+                    if queue.count < maxNodes {
+                        queue.append(parent)
+                    } else {
+                        IOObjectRelease(parent)
+                    }
+                }
+            }
+        }
+        for node in queue {
+            IOObjectRelease(node)
+        }
+        return driverIDs
     }
 
     // MARK: - Safe Read-Only SMART Details (Root-Disk NVMe Plugin + IORegistry Fallback)
