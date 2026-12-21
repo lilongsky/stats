@@ -1,22 +1,8 @@
 .DS_Store
-
-Pods
-Carthage
-build
-xcuserdata
-
-Stats.dmg
-Stats.app
-create-dmg
-dSYMs.zip
-Stats.dmg.zip
-SMC/smc
-
-Cartfile.resolved
-web
-
-# Local compact build and private verification artifacts
-/build/
-/Stats Compact*.zip
-/evidence/
-/before-*/
+.build/
+.swiftpm/
+build/
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+*.xcuserstate
