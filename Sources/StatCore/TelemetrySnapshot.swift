@@ -53,12 +53,48 @@ public struct ProcessEntry: Codable, Sendable, Equatable {
     }
 }
 
+public struct CPUClusterMetric: Codable, Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public var shortLabel: String
+    public var coreCount: Int
+    public var averageRatio: Double
+    public var coreIndices: [Int]
+
+    public init(
+        id: String,
+        name: String,
+        shortLabel: String,
+        coreCount: Int,
+        averageRatio: Double = 0,
+        coreIndices: [Int] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.shortLabel = shortLabel
+        self.coreCount = coreCount
+        self.averageRatio = averageRatio
+        self.coreIndices = coreIndices
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.shortLabel = try c.decodeIfPresent(String.self, forKey: .shortLabel) ?? ""
+        self.coreCount = try c.decodeIfPresent(Int.self, forKey: .coreCount) ?? 0
+        self.averageRatio = try c.decodeIfPresent(Double.self, forKey: .averageRatio) ?? 0
+        self.coreIndices = try c.decodeIfPresent([Int].self, forKey: .coreIndices) ?? []
+    }
+}
+
 public struct CPUSnapshot: Codable, Sendable, Equatable {
     public var totalRatio: Double
     public var userRatio: Double
     public var systemRatio: Double
     public var idleRatio: Double
     public var perCore: [Float]
+    public var clusters: [CPUClusterMetric]
     public var eCoreAverage: Double?
     public var pCoreAverage: Double?
     public var load1: Double
@@ -83,6 +119,7 @@ public struct CPUSnapshot: Codable, Sendable, Equatable {
         systemRatio: Double = 0,
         idleRatio: Double = 1,
         perCore: [Float] = [],
+        clusters: [CPUClusterMetric] = [],
         eCoreAverage: Double? = nil,
         pCoreAverage: Double? = nil,
         load1: Double = 0,
@@ -106,6 +143,7 @@ public struct CPUSnapshot: Codable, Sendable, Equatable {
         self.systemRatio = systemRatio
         self.idleRatio = idleRatio
         self.perCore = perCore
+        self.clusters = clusters
         self.eCoreAverage = eCoreAverage
         self.pCoreAverage = pCoreAverage
         self.load1 = load1
@@ -132,6 +170,7 @@ public struct CPUSnapshot: Codable, Sendable, Equatable {
         self.systemRatio = try c.decodeIfPresent(Double.self, forKey: .systemRatio) ?? 0
         self.idleRatio = try c.decodeIfPresent(Double.self, forKey: .idleRatio) ?? 1
         self.perCore = try c.decodeIfPresent([Float].self, forKey: .perCore) ?? []
+        self.clusters = try c.decodeIfPresent([CPUClusterMetric].self, forKey: .clusters) ?? []
         self.eCoreAverage = try c.decodeIfPresent(Double.self, forKey: .eCoreAverage)
         self.pCoreAverage = try c.decodeIfPresent(Double.self, forKey: .pCoreAverage)
         self.load1 = try c.decodeIfPresent(Double.self, forKey: .load1) ?? 0

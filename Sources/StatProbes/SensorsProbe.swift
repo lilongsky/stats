@@ -457,12 +457,18 @@ public final class SensorsProbe: @unchecked Sendable {
         let cpuFamilies = [
             "pacc mtr temp",
             "eacc mtr temp",
+            "macc mtr temp",
+            "sacc mtr temp",
             "pmu tdie",
             "cpu",
             "ecpu",
             "pcpu",
+            "mcpu",
+            "scpu",
             "pcore",
             "ecore",
+            "mcore",
+            "score",
         ]
         if cpuFamilies.contains(where: { combined.contains($0) }) {
             return true

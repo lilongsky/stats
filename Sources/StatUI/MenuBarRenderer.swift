@@ -231,8 +231,14 @@ public final class MenuBarRenderer {
                 ratio = clamp01(cpu.totalRatio)
                 secondaryRatio = clamp01(cpu.systemRatio)
                 tertiaryRatio = clamp01(cpu.userRatio)
-                if config.cpuClusterGrouping, let e = cpu.eCoreAverage, let p = cpu.pCoreAverage {
-                    bars = [Float(clamp01(e)), Float(clamp01(p))]
+                if config.cpuClusterGrouping {
+                    if cpu.clusters.count >= 2 {
+                        bars = cpu.clusters.map { Float(clamp01($0.averageRatio)) }
+                    } else if let e = cpu.eCoreAverage, let p = cpu.pCoreAverage {
+                        bars = [Float(clamp01(e)), Float(clamp01(p))]
+                    } else {
+                        bars = cpu.perCore.isEmpty ? tail(series, count: 10).map { Float(clamp01(Double($0))) } : cpu.perCore.map { Float(clamp01(Double($0))) }
+                    }
                 } else {
                     bars = cpu.perCore.isEmpty ? tail(series, count: 10).map { Float(clamp01(Double($0))) } : cpu.perCore.map { Float(clamp01(Double($0))) }
                 }
@@ -613,9 +619,21 @@ public final class MenuBarRenderer {
                 return NSSize(width: ceil(1 + labelReserve + barW + 1), height: height)
             }
             let barCount = max(2, min(32, state.bars.isEmpty ? 6 : state.bars.count))
-            let perBar: CGFloat = barCount > 12 ? 2.1 : (compact ? 3.0 : 3.6)
-            let autoW: CGFloat = barCount <= 2 ? (compact ? 14 : 18) : (compact ? max(22, CGFloat(barCount) * perBar) : max(28, CGFloat(barCount) * perBar))
-            let chartW = config.customDimension > 0 ? CGFloat(min(72, max(16, config.customDimension))) : autoW
+            let autoW: CGFloat
+            if barCount <= 4 {
+                let perBar: CGFloat = compact ? 3.4 : 4.0
+                autoW = ceil(CGFloat(barCount) * perBar + 4.0) // 2->11/12pt, 3->15/16pt, 4->18/20pt
+            } else if barCount <= 8 {
+                let perBar: CGFloat = compact ? 2.2 : 2.6
+                autoW = ceil(max(18, CGFloat(barCount) * perBar + 2.5))
+            } else if barCount <= 16 {
+                let perBar: CGFloat = compact ? 1.85 : 2.25
+                autoW = ceil(CGFloat(barCount) * perBar + 2.5) // 12 cores -> 25pt compact / 30pt normal
+            } else {
+                let perBar: CGFloat = compact ? 1.5 : 1.8
+                autoW = ceil(CGFloat(barCount) * perBar + 2.5)
+            }
+            let chartW = config.customDimension > 0 ? CGFloat(min(72, max(12, config.customDimension))) : autoW
             return NSSize(width: ceil(1 + labelReserve + chartW + 1), height: height)
 
         case .pieChart:
@@ -859,7 +877,7 @@ public final class MenuBarRenderer {
         let inner = boxRect.insetBy(dx: 1.0, dy: 1.0)
         let values = state.bars.isEmpty ? [Float(state.ratio)] : Array(state.bars.prefix(32))
         let count = max(1, values.count)
-        let gap: CGFloat = count > 16 ? 0.45 : 0.8
+        let gap: CGFloat = count <= 4 ? 1.0 : (count <= 12 ? 0.6 : 0.45)
         let barW = max(0.8, (inner.width - CGFloat(count - 1) * gap) / CGFloat(count))
         let ramColors: [NSColor] = [
             NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 1.0), // App Blue

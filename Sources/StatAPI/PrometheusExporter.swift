@@ -234,6 +234,15 @@ public enum PrometheusExporter {
         if let pCore = cpu.pCoreAverage {
             b.add(family: "stat_cpu_pcore_usage_ratio", help: "Average performance-core CPU utilization ratio (0..1).", unit: "ratio", value: pCore)
         }
+        for cluster in cpu.clusters {
+            b.add(
+                family: "stat_cpu_cluster_usage_ratio",
+                help: "Average CPU utilization ratio per core cluster (0..1).",
+                unit: "ratio",
+                labels: [("cluster", cluster.shortLabel.lowercased()), ("name", cluster.name)],
+                value: cluster.averageRatio
+            )
+        }
 
         b.add(family: "stat_cpu_load_average", help: "System load average.", labels: [("period", "1m")], value: cpu.load1)
         b.add(family: "stat_cpu_load_average", help: "System load average.", labels: [("period", "5m")], value: cpu.load5)

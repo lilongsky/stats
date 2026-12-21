@@ -12,17 +12,17 @@ public final class CPUProbe: @unchecked Sendable {
         var nice: UInt64
     }
 
-    private enum ClusterType: Sendable {
-        case efficiency
-        case performance
-        case superOrMedium
-        case unknown
+    struct ClusterSpec: Sendable, Equatable {
+        let id: String          // "E", "P", "S", etc.
+        let name: String        // "Efficiency", "Performance", "Super", etc.
+        let shortLabel: String  // "E", "P", "S"
+        let coreIndices: [Int]  // sorted logical CPU indices belonging to this cluster
     }
 
-    private struct CoreTopology {
+    struct CoreTopology: Sendable, Equatable {
+        let clusters: [ClusterSpec] // ordered lowest-power to highest-power (e.g. E -> P -> S)
         let eCoreCount: Int
-        let pCoreCount: Int
-        let clusters: [ClusterType]
+        let pCoreCount: Int         // total non-Efficiency cores for legacy 2-bucket compatibility
     }
 
     private let lock = NSLock()
@@ -105,31 +105,41 @@ public final class CPUProbe: @unchecked Sendable {
         previousTicks = ticks
         lock.unlock()
 
+        var clusterMetrics: [CPUClusterMetric] = []
         var eCoreAvg: Double?
         var pCoreAvg: Double?
-        if topology.clusters.count == perCore.count && topology.eCoreCount > 0 && topology.pCoreCount > 0 {
+        if topology.clusters.count >= 2 && !perCore.isEmpty {
             var eSum = 0.0, eCnt = 0
             var pSum = 0.0, pCnt = 0
-            for i in 0..<perCore.count {
-                switch topology.clusters[i] {
-                case .efficiency:
-                    eSum += Double(perCore[i])
-                    eCnt += 1
-                case .performance, .superOrMedium:
-                    pSum += Double(perCore[i])
-                    pCnt += 1
-                case .unknown:
-                    break
+            clusterMetrics.reserveCapacity(topology.clusters.count)
+            for spec in topology.clusters {
+                var sum = 0.0
+                var cnt = 0
+                for idx in spec.coreIndices where idx >= 0 && idx < perCore.count {
+                    sum += Double(perCore[idx])
+                    cnt += 1
+                }
+                let avg = cnt > 0 ? (sum / Double(cnt)) : 0.0
+                clusterMetrics.append(
+                    CPUClusterMetric(
+                        id: spec.id,
+                        name: spec.name,
+                        shortLabel: spec.shortLabel,
+                        coreCount: spec.coreIndices.count,
+                        averageRatio: avg,
+                        coreIndices: spec.coreIndices
+                    )
+                )
+                if spec.shortLabel == "E" || spec.name.lowercased().contains("efficiency") {
+                    eSum += sum
+                    eCnt += cnt
+                } else {
+                    pSum += sum
+                    pCnt += cnt
                 }
             }
             if eCnt > 0 { eCoreAvg = eSum / Double(eCnt) }
             if pCnt > 0 { pCoreAvg = pSum / Double(pCnt) }
-        } else if topology.eCoreCount > 0 && topology.pCoreCount > 0 &&
-                    (topology.eCoreCount + topology.pCoreCount) == perCore.count {
-            let eSlice = perCore[0..<topology.eCoreCount]
-            let pSlice = perCore[topology.eCoreCount..<perCore.count]
-            eCoreAvg = Double(eSlice.reduce(0, +)) / Double(eSlice.count)
-            pCoreAvg = Double(pSlice.reduce(0, +)) / Double(pSlice.count)
         }
 
         let pkgPower = report?.packagePowerWatts
@@ -149,6 +159,7 @@ public final class CPUProbe: @unchecked Sendable {
             systemRatio: systemRatio,
             idleRatio: idleRatio,
             perCore: perCore,
+            clusters: clusterMetrics,
             eCoreAverage: eCoreAvg,
             pCoreAverage: pCoreAvg,
             load1: load.0,
@@ -240,8 +251,186 @@ public final class CPUProbe: @unchecked Sendable {
         return String(cString: buf)
     }
 
+    private static func shortLabel(forName name: String, fallbackCode: String) -> String {
+        let lower = name.lowercased()
+        if lower.contains("efficiency") { return "E" }
+        if lower.contains("super") { return "S" }
+        if lower.contains("performance") { return "P" }
+        if lower.contains("medium") { return "M" }
+        if let ch = fallbackCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().first {
+            return String(ch)
+        }
+        if let ch = name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().first {
+            return String(ch)
+        }
+        return "C"
+    }
+
+    private static func defaultName(forCode code: String) -> String {
+        switch code.uppercased() {
+        case "E": return "Efficiency"
+        case "M": return "Medium"
+        case "P": return "Performance"
+        case "S": return "Super"
+        default: return code.uppercased()
+        }
+    }
+
+    private static func iokitCodeRank(_ code: String, hasS: Bool, hasM: Bool) -> Int {
+        let c = code.uppercased()
+        if hasS {
+            switch c {
+            case "S": return 0
+            case "P": return 1
+            case "M": return 2
+            case "E": return 3
+            default: return 2
+            }
+        } else if hasM {
+            // Apple M6 uses "P" for 2 Super cores, "M" for 4 Performance cores, "E" for 6 Efficiency cores.
+            switch c {
+            case "P": return 0
+            case "M": return 1
+            case "E": return 2
+            default: return 1
+            }
+        } else {
+            switch c {
+            case "P": return 0
+            case "E": return 1
+            default: return 1
+            }
+        }
+    }
+
+    private static func nameHintMatchesCode(name: String, code: String) -> Bool {
+        let lower = name.lowercased()
+        switch code.uppercased() {
+        case "E": return lower.contains("efficiency")
+        case "S": return lower.contains("super")
+        case "M": return lower.contains("medium") || lower.contains("performance")
+        case "P": return lower.contains("performance") || lower.contains("super")
+        default: return false
+        }
+    }
+
+    private static func buildTopology(fromLowestToHighest specs: [ClusterSpec]) -> CoreTopology {
+        guard specs.count >= 2 else {
+            return CoreTopology(clusters: [], eCoreCount: 0, pCoreCount: 0)
+        }
+        var eCount = 0
+        var pCount = 0
+        for s in specs {
+            if s.shortLabel == "E" || s.name.lowercased().contains("efficiency") {
+                eCount += s.coreIndices.count
+            } else {
+                pCount += s.coreIndices.count
+            }
+        }
+        return CoreTopology(clusters: specs, eCoreCount: eCount, pCoreCount: pCount)
+    }
+
+    static func resolveTopology(
+        totalCores: Int,
+        iokitClustersByID: [Int: String],
+        perfLevels: [(name: String, count: Int)]
+    ) -> CoreTopology {
+        let validPerfLevels = perfLevels.filter { $0.count > 0 }
+        let perfTotal = validPerfLevels.reduce(0) { $0 + $1.count }
+
+        // Case A: IOKit has cluster-type for all logical cores.
+        if totalCores > 0 && iokitClustersByID.count == totalCores {
+            var grouped: [String: [Int]] = [:]
+            for (lid, rawCode) in iokitClustersByID {
+                let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                guard !code.isEmpty else { continue }
+                grouped[code, default: []].append(lid)
+            }
+            if grouped.values.reduce(0, { $0 + $1.count }) == totalCores {
+                if grouped.count <= 1 {
+                    return CoreTopology(clusters: [], eCoreCount: 0, pCoreCount: 0)
+                }
+                let codes = Set(grouped.keys)
+                let hasS = codes.contains("S")
+                let hasM = codes.contains("M")
+                let sortedGroups: [(code: String, ids: [Int])] = grouped
+                    .map { (code: $0.key, ids: $0.value.sorted()) }
+                    .sorted {
+                        let r0 = iokitCodeRank($0.code, hasS: hasS, hasM: hasM)
+                        let r1 = iokitCodeRank($1.code, hasS: hasS, hasM: hasM)
+                        if r0 != r1 { return r0 < r1 }
+                        return ($0.ids.first ?? 0) > ($1.ids.first ?? 0)
+                    }
+
+                var highToLowSpecs: [ClusterSpec] = []
+                if validPerfLevels.count == sortedGroups.count && perfTotal == totalCores {
+                    if zip(sortedGroups, validPerfLevels).allSatisfy({ $0.ids.count == $1.count }) {
+                        for (g, pl) in zip(sortedGroups, validPerfLevels) {
+                            let label = shortLabel(forName: pl.name, fallbackCode: g.code)
+                            highToLowSpecs.append(ClusterSpec(id: label, name: pl.name, shortLabel: label, coreIndices: g.ids))
+                        }
+                    } else {
+                        // Greedy match by (name hint && count), then remaining by count.
+                        var usedPerf = Array(repeating: false, count: validPerfLevels.count)
+                        var matched = Array<ClusterSpec?>(repeating: nil, count: sortedGroups.count)
+                        for (gi, g) in sortedGroups.enumerated() {
+                            if let pi = validPerfLevels.indices.first(where: { !usedPerf[$0] && validPerfLevels[$0].count == g.ids.count && nameHintMatchesCode(name: validPerfLevels[$0].name, code: g.code) }) {
+                                usedPerf[pi] = true
+                                let pl = validPerfLevels[pi]
+                                let label = shortLabel(forName: pl.name, fallbackCode: g.code)
+                                matched[gi] = ClusterSpec(id: label, name: pl.name, shortLabel: label, coreIndices: g.ids)
+                            }
+                        }
+                        for (gi, g) in sortedGroups.enumerated() where matched[gi] == nil {
+                            if let pi = validPerfLevels.indices.first(where: { !usedPerf[$0] && validPerfLevels[$0].count == g.ids.count }) {
+                                usedPerf[pi] = true
+                                let pl = validPerfLevels[pi]
+                                let label = shortLabel(forName: pl.name, fallbackCode: g.code)
+                                matched[gi] = ClusterSpec(id: label, name: pl.name, shortLabel: label, coreIndices: g.ids)
+                            }
+                        }
+                        if matched.allSatisfy({ $0 != nil }) {
+                            highToLowSpecs = matched.compactMap { $0 }
+                        } else {
+                            highToLowSpecs = sortedGroups.map { g in
+                                let name = defaultName(forCode: g.code)
+                                let label = shortLabel(forName: name, fallbackCode: g.code)
+                                return ClusterSpec(id: label, name: name, shortLabel: label, coreIndices: g.ids)
+                            }
+                        }
+                    }
+                } else {
+                    highToLowSpecs = sortedGroups.map { g in
+                        let name = defaultName(forCode: g.code)
+                        let label = shortLabel(forName: name, fallbackCode: g.code)
+                        return ClusterSpec(id: label, name: name, shortLabel: label, coreIndices: g.ids)
+                    }
+                }
+
+                // Reverse so clusters are ordered lowest-power to highest-power (e.g. E -> P -> S).
+                return buildTopology(fromLowestToHighest: Array(highToLowSpecs.reversed()))
+            }
+        }
+
+        // Case B: IOKit incomplete/unavailable, fall back to sysctl perflevels (lowest -> highest).
+        if validPerfLevels.count >= 2 && perfTotal == totalCores {
+            var specs: [ClusterSpec] = []
+            var offset = 0
+            for pl in validPerfLevels.reversed() {
+                let label = shortLabel(forName: pl.name, fallbackCode: "")
+                let indices = Array(offset..<(offset + pl.count))
+                specs.append(ClusterSpec(id: label, name: pl.name, shortLabel: label, coreIndices: indices))
+                offset += pl.count
+            }
+            return buildTopology(fromLowestToHighest: specs)
+        }
+
+        // Case C: Homogeneous / single perflevel / Intel.
+        return CoreTopology(clusters: [], eCoreCount: 0, pCoreCount: 0)
+    }
+
     private static func detectTopology(totalCores: Int) -> CoreTopology {
-        var clusterByID: [Int: ClusterType] = [:]
+        var clusterByID: [Int: String] = [:]
         var iterator: io_iterator_t = 0
         if IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOPlatformDevice"), &iterator) == KERN_SUCCESS,
            iterator != 0 {
@@ -264,48 +453,27 @@ public final class CPUProbe: @unchecked Sendable {
                 } else {
                     logicalID = nameIdx
                 }
-                var cluster: ClusterType = .unknown
                 if let cData = IORegistryEntryCreateCFProperty(entry, "cluster-type" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Data {
-                    let cStr = String(decoding: cData.prefix(while: { $0 != 0 }), as: UTF8.self).uppercased()
-                    switch cStr {
-                    case "E": cluster = .efficiency
-                    case "P": cluster = .performance
-                    case "M", "S": cluster = .superOrMedium
-                    default: cluster = .unknown
+                    let cStr = String(decoding: cData.prefix(while: { $0 != 0 }), as: UTF8.self)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .uppercased()
+                    if !cStr.isEmpty {
+                        clusterByID[logicalID] = cStr
                     }
                 }
-                if cluster != .unknown {
-                    clusterByID[logicalID] = cluster
-                }
             }
         }
 
-        if clusterByID.count == totalCores && totalCores > 0 {
-            let clusters = (0..<totalCores).map { clusterByID[$0] ?? .unknown }
-            let eCount = clusters.filter { $0 == .efficiency }.count
-            let pCount = clusters.filter { $0 == .performance || $0 == .superOrMedium }.count
-            if eCount + pCount == totalCores {
-                return CoreTopology(eCoreCount: eCount, pCoreCount: pCount, clusters: clusters)
+        var perfLevels: [(name: String, count: Int)] = []
+        if let levels = readIntSysctl("hw.nperflevels"), levels >= 1 {
+            perfLevels.reserveCapacity(levels)
+            for idx in 0..<levels {
+                let name = readStringSysctl("hw.perflevel\(idx).name")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let count = readIntSysctl("hw.perflevel\(idx).logicalcpu") ?? 0
+                perfLevels.append((name: name, count: count))
             }
         }
 
-        guard let levels = readIntSysctl("hw.nperflevels"), levels >= 2 else {
-            return CoreTopology(eCoreCount: 0, pCoreCount: 0, clusters: [])
-        }
-        var eCount = 0
-        var pCount = 0
-        for idx in 0..<levels {
-            let name = (readStringSysctl("hw.perflevel\(idx).name") ?? "").lowercased()
-            let count = readIntSysctl("hw.perflevel\(idx).logicalcpu") ?? 0
-            if name.contains("efficiency") {
-                eCount += count
-            } else {
-                pCount += count
-            }
-        }
-        guard eCount + pCount == totalCores else {
-            return CoreTopology(eCoreCount: 0, pCoreCount: 0, clusters: [])
-        }
-        return CoreTopology(eCoreCount: eCount, pCoreCount: pCount, clusters: [])
+        return resolveTopology(totalCores: totalCores, iokitClustersByID: clusterByID, perfLevels: perfLevels)
     }
 }

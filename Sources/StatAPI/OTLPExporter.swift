@@ -233,6 +233,14 @@ public enum OTLPExporter {
         if let pCore = cpu.pCoreAverage {
             b.addGauge(name: "stat.cpu.pcore.usage.ratio", description: "Performance-core average utilization ratio.", unit: "1", points: [([], pCore)])
         }
+        if !cpu.clusters.isEmpty {
+            b.addGauge(
+                name: "stat.cpu.cluster.usage.ratio",
+                description: "Average CPU utilization ratio per core cluster.",
+                unit: "1",
+                points: cpu.clusters.map { ([("cluster", $0.shortLabel.lowercased()), ("name", $0.name)], $0.averageRatio) }
+            )
+        }
         b.addGauge(name: "stat.cpu.load.average", description: "System load average.", unit: "1", points: [
             ([("period", "1m")], cpu.load1),
             ([("period", "5m")], cpu.load5),

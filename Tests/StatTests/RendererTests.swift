@@ -416,4 +416,80 @@ struct RendererTests {
         #expect(GlobalHotKeyManager.formatShortcut(keyCode: 1, carbonModifiers: mods) == "⌥⌘S")
         #expect(GlobalHotKeyManager.formatShortcut(keyCode: 49, carbonModifiers: GlobalHotKeyManager.carbonModifiers(from: [.control, .shift])) == "⌃⇧Space")
     }
+
+    @Test("CPU multi-cluster bar chart renders 3 clusters compactly, 12 cores thinner, and falls back on homogeneous CPUs")
+    func cpuMultiClusterAndThinBarRendering() {
+        let renderer = MenuBarRenderer()
+        let appCfg = AppConfig()
+        var cpuCfg = appCfg.module(.cpu)
+        cpuCfg.widgetStyle = .barChart
+        cpuCfg.showLabel = true
+        cpuCfg.cpuClusterGrouping = true
+
+        let clusters3 = [
+            CPUClusterMetric(id: "E", name: "Efficiency", shortLabel: "E", coreCount: 6, averageRatio: 0.15),
+            CPUClusterMetric(id: "P", name: "Performance", shortLabel: "P", coreCount: 4, averageRatio: 0.45),
+            CPUClusterMetric(id: "S", name: "Super", shortLabel: "S", coreCount: 2, averageRatio: 0.72),
+        ]
+        let perCore12: [Float] = [0.1, 0.12, 0.14, 0.16, 0.18, 0.2, 0.7, 0.74, 0.4, 0.42, 0.46, 0.52]
+        let snap3 = TelemetrySnapshot(cpu: CPUSnapshot(totalRatio: 0.35, perCore: perCore12, clusters: clusters3, eCoreAverage: 0.15, pCoreAverage: 0.54, coreCount: 12, eCoreCount: 6, pCoreCount: 6))
+
+        let out3 = renderer.renderIfDirty(module: .cpu, config: cpuCfg, snapshot: snap3, series: [], appConfig: appCfg, compact: true, backingScaleFactor: 2, isDarkMenuBar: true, paused: false)
+        #expect(out3 != nil)
+        let w3 = out3?.image.size.width ?? 99
+        #expect(w3 <= 26)
+
+        // Updating a single cluster ratio invalidates the cache.
+        var clusters3Mod = clusters3
+        clusters3Mod[2].averageRatio = 0.88
+        let snap3Mod = TelemetrySnapshot(cpu: CPUSnapshot(totalRatio: 0.35, perCore: perCore12, clusters: clusters3Mod, eCoreAverage: 0.15, pCoreAverage: 0.54, coreCount: 12, eCoreCount: 6, pCoreCount: 6))
+        #expect(renderer.renderIfDirty(module: .cpu, config: cpuCfg, snapshot: snap3Mod, series: [], appConfig: appCfg, compact: true, backingScaleFactor: 2, isDarkMenuBar: true, paused: false) != nil)
+
+        // 12-core ungrouped mode renders thinner bars and is wider than 3-cluster mode.
+        cpuCfg.cpuClusterGrouping = false
+        let out12 = renderer.renderIfDirty(module: .cpu, config: cpuCfg, snapshot: snap3, series: [], appConfig: appCfg, compact: true, backingScaleFactor: 2, isDarkMenuBar: true, paused: false)
+        #expect(out12 != nil)
+        let w12 = out12?.image.size.width ?? 99
+        #expect(w12 <= 38)
+        #expect(w12 > w3)
+
+        // Homogeneous CPU (no clusters) renders all per-core bars automatically even when grouping is enabled.
+        cpuCfg.cpuClusterGrouping = true
+        let snapHomo = TelemetrySnapshot(cpu: CPUSnapshot(totalRatio: 0.35, perCore: Array(repeating: 0.3, count: 8), clusters: [], eCoreAverage: nil, pCoreAverage: nil, coreCount: 8, eCoreCount: 0, pCoreCount: 0))
+        let outHomo = renderer.renderIfDirty(module: .cpu, config: cpuCfg, snapshot: snapHomo, series: [], appConfig: appCfg, compact: true, backingScaleFactor: 2, isDarkMenuBar: true, paused: false)
+        #expect(outHomo != nil)
+        let wHomo = outHomo?.image.size.width ?? 0
+        #expect(wHomo > w3)
+    }
+
+    @MainActor
+    @Test("StyleThumbnailButton resizes dynamically on refreshPreview and SparklineView draws grouped bars cleanly")
+    func thumbnailDynamicWidthAndGroupedSparklineBars() {
+        var cfg = ModuleConfig(enabled: true, widgetStyle: .barChart, customDimension: 0, showLabel: true)
+        let btn = StyleThumbnailButton(module: .cpu, style: .barChart, config: cfg, compact: true, isDark: true)
+        let initialW = btn.fittingSize.width
+
+        cfg.customDimension = 60
+        btn.refreshPreview(config: cfg, compact: true)
+        btn.layoutSubtreeIfNeeded()
+        let expandedW = btn.fittingSize.width
+        #expect(expandedW > initialW)
+
+        let spark = SparklineView(frame: NSRect(x: 0, y: 0, width: 260, height: 46))
+        spark.mode = .bar
+        spark.maxScale = 1.0
+        spark.primaryValues = [0.1, 0.2, 0.3, 0.15, 0.25, 0.18, 0.4, 0.5, 0.45, 0.6, 0.8, 0.9]
+        spark.barColors = Array(repeating: .systemTeal, count: 6) + Array(repeating: .systemBlue, count: 4) + Array(repeating: .systemOrange, count: 2)
+        spark.barGroups = [
+            SparklineView.BarGroup(label: "6E", count: 6, color: .systemTeal),
+            SparklineView.BarGroup(label: "4P", count: 4, color: .systemBlue),
+            SparklineView.BarGroup(label: "2S", count: 2, color: .systemOrange),
+        ]
+        let rep = spark.bitmapImageRepForCachingDisplay(in: spark.bounds)
+        #expect(rep != nil)
+        if let rep {
+            spark.cacheDisplay(in: spark.bounds, to: rep)
+            #expect(rep.pixelsWide > 0 && rep.pixelsHigh > 0)
+        }
+    }
 }

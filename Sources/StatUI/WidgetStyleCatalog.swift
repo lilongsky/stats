@@ -34,7 +34,7 @@ public enum WidgetStyleCatalog {
         case .lineChart:
             return 16...60
         case .barChart:
-            return module == .disk ? (6...20) : (16...64)
+            return module == .disk ? (6...20) : (12...64)
         case .pieChart:
             return 13...20
         case .batteryVertical:
@@ -55,7 +55,7 @@ public enum WidgetStyleCatalog {
         case .lineChart:
             return compact ? 24 : 32
         case .barChart:
-            return module == .disk ? (compact ? 8 : 10) : (compact ? 24 : 32)
+            return module == .disk ? (compact ? 8 : 10) : (compact ? 22 : 28)
         case .pieChart:
             return compact ? 17 : 19
         case .batteryVertical:
@@ -193,6 +193,8 @@ public final class StyleThumbnailButton: NSControl {
     private let captionLabel = HIGTheme.makeLabel("", font: HIGTheme.captionFont(10.5, weight: .medium), color: .secondaryLabelColor, alignment: .center)
     private let isDark: Bool
     private let renderer = MenuBarRenderer()
+    private var pillWidthConstraint: NSLayoutConstraint?
+    private var buttonWidthConstraint: NSLayoutConstraint?
 
     public init(module: ModuleID, style: WidgetStyle, config: ModuleConfig, compact: Bool, isDark: Bool) {
         self.module = module
@@ -223,12 +225,16 @@ public final class StyleThumbnailButton: NSControl {
         refreshPreview(config: config, compact: compact)
 
         let minPillW = max(52, (previewImage.image?.size.width ?? 36) + 14)
+        let pillWC = pillView.widthAnchor.constraint(greaterThanOrEqualToConstant: minPillW)
+        let btnWC = widthAnchor.constraint(greaterThanOrEqualToConstant: max(68, minPillW + 10))
+        self.pillWidthConstraint = pillWC
+        self.buttonWidthConstraint = btnWC
         NSLayoutConstraint.activate([
             pillView.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             pillView.centerXAnchor.constraint(equalTo: centerXAnchor),
             pillView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 6),
             pillView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
-            pillView.widthAnchor.constraint(greaterThanOrEqualToConstant: minPillW),
+            pillWC,
             pillView.heightAnchor.constraint(equalToConstant: 28),
 
             previewImage.centerXAnchor.constraint(equalTo: pillView.centerXAnchor),
@@ -238,7 +244,7 @@ public final class StyleThumbnailButton: NSControl {
             captionLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
             captionLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             captionLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            widthAnchor.constraint(greaterThanOrEqualToConstant: max(68, minPillW + 10)),
+            btnWC,
         ])
 
         setAccessibilityRole(.button)
@@ -263,6 +269,9 @@ public final class StyleThumbnailButton: NSControl {
             compact: compact, backingScaleFactor: 2.0, isDarkMenuBar: isDark, paused: false
         ) {
             previewImage.image = WidgetStyleCatalog.tintedImage(out.image, isDark: isDark)
+            let minPillW = max(52, out.image.size.width + 14)
+            pillWidthConstraint?.constant = minPillW
+            buttonWidthConstraint?.constant = max(68, minPillW + 10)
         }
     }
 

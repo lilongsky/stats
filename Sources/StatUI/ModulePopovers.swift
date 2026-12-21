@@ -810,6 +810,7 @@ private final class CPUPopoverContentView: BaseModulePopoverView {
     private let sysVal = HIGTheme.makeLabel("--")
     private let idleVal = HIGTheme.makeLabel("--")
     private let loadVal = HIGTheme.makeLabel("--")
+    private let epKeyLabel = HIGTheme.makeLabel("\(L("cpu.eCores")) / \(L("cpu.pCores"))", font: HIGTheme.captionFont(11.5), color: .secondaryLabelColor)
     private let epVal = HIGTheme.makeLabel("--")
     private let freqVal = HIGTheme.makeLabel("--")
     private let tempVal = HIGTheme.makeLabel("--")
@@ -839,7 +840,7 @@ private final class CPUPopoverContentView: BaseModulePopoverView {
         coresChart.mode = .bar
         coresChart.primaryColor = .systemBlue
         coresChart.maxScale = 1.0
-        coresChart.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        coresChart.heightAnchor.constraint(equalToConstant: 46).isActive = true
         coresChart.setAccessibilityLabel(L("cpu.perCore"))
         let coreCard = makeCardStack(spacing: 4, padding: 8)
         coreCard.stack.addArrangedSubview(makeSectionHeader(L("cpu.perCore")))
@@ -849,6 +850,16 @@ private final class CPUPopoverContentView: BaseModulePopoverView {
         coreCard.card.widthAnchor.constraint(equalTo: coresSection.widthAnchor).isActive = true
         addArrangedFullWidth(coresSection)
 
+        epVal.font = HIGTheme.monospacedDigits(11.5, weight: .medium)
+        epVal.alignment = .right
+        epVal.setContentHuggingPriority(.required, for: .horizontal)
+        epVal.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let epRow = NSStackView(views: [epKeyLabel, HIGTheme.makeFlexibleSpacer(), epVal])
+        epRow.translatesAutoresizingMaskIntoConstraints = false
+        epRow.orientation = .horizontal
+        epRow.alignment = .centerY
+        epRow.spacing = 6
+
         // Stats card
         let stats = makeCardStack(spacing: 4, padding: 8)
         let rows = [
@@ -856,7 +867,7 @@ private final class CPUPopoverContentView: BaseModulePopoverView {
             makeColorKeyValueRow(color: .systemRed, key: L("cpu.system"), valueLabel: sysVal),
             makeColorKeyValueRow(color: .quaternaryLabelColor, key: L("cpu.idle"), valueLabel: idleVal),
             makeKeyValueRow(key: L("cpu.load"), valueLabel: loadVal),
-            makeKeyValueRow(key: "\(L("cpu.eCores")) / \(L("cpu.pCores"))", valueLabel: epVal),
+            epRow,
             makeKeyValueRow(key: L("cpu.frequency"), valueLabel: freqVal),
             makeKeyValueRow(key: L("cpu.temperature"), valueLabel: tempVal),
             makeKeyValueRow(key: L("cpu.power"), valueLabel: powerVal),
@@ -874,6 +885,26 @@ private final class CPUPopoverContentView: BaseModulePopoverView {
         attachShortcutsFooter()
     }
 
+    private static func clusterTintColor(_ cluster: CPUClusterMetric) -> NSColor {
+        switch cluster.shortLabel.uppercased() {
+        case "E": return .systemTeal
+        case "P": return .systemBlue
+        case "S": return .systemOrange
+        case "M": return .systemCyan
+        default: return .systemBlue
+        }
+    }
+
+    private static func localizedShortClusterName(_ cluster: CPUClusterMetric) -> String {
+        switch cluster.shortLabel.uppercased() {
+        case "E": return L("cpu.cluster.E")
+        case "P": return L("cpu.cluster.P")
+        case "S": return L("cpu.cluster.S")
+        case "M": return L("cpu.cluster.M")
+        default: return cluster.shortLabel.isEmpty ? cluster.name : cluster.shortLabel
+        }
+    }
+
     required init?(coder: NSCoder) { fatalError() }
 
     override func update(snapshot: TelemetrySnapshot, store: TelemetrySnapshotStore, config: AppConfig) {
@@ -885,7 +916,14 @@ private final class CPUPopoverContentView: BaseModulePopoverView {
         heroLabel.stringValue = HIGTheme.formatPercent(cpu.totalRatio, decimals: 1)
         heroLabel.textColor = HIGTheme.utilizationColor(cpu.totalRatio)
         let coreCount = cpu.coreCount > 0 ? cpu.coreCount : SystemMetadata.activeProcessorCount
-        let topoText = (cpu.eCoreCount > 0 && cpu.pCoreCount > 0) ? " (\(cpu.eCoreCount)E+\(cpu.pCoreCount)P)" : ""
+        let topoText: String
+        if cpu.clusters.count >= 2 {
+            topoText = " (" + cpu.clusters.map { "\($0.coreCount)\($0.shortLabel)" }.joined(separator: "+") + ")"
+        } else if cpu.eCoreCount > 0 && cpu.pCoreCount > 0 {
+            topoText = " (\(cpu.eCoreCount)E+\(cpu.pCoreCount)P)"
+        } else {
+            topoText = ""
+        }
         let modelPrefix = cpu.modelName.isEmpty ? "" : "\(cpu.modelName) · "
         subtitleLabel.stringValue = "\(modelPrefix)\(coreCount) \(L("cpu.coresUnit"))\(topoText)"
         subtitleLabel.lineBreakMode = .byTruncatingTail
@@ -898,7 +936,32 @@ private final class CPUPopoverContentView: BaseModulePopoverView {
         let hideCores = isSectionHidden("cores", config: config) || cpu.perCore.isEmpty
         coresSection.isHidden = hideCores
         if !hideCores {
-            coresChart.primaryValues = cpu.perCore
+            let flatIndices = cpu.clusters.flatMap(\.coreIndices)
+            if cpu.clusters.count >= 2 &&
+                flatIndices.count == cpu.perCore.count &&
+                flatIndices.allSatisfy({ $0 >= 0 && $0 < cpu.perCore.count }) {
+                var orderedValues: [Float] = []
+                orderedValues.reserveCapacity(cpu.perCore.count)
+                var colors: [NSColor] = []
+                colors.reserveCapacity(cpu.perCore.count)
+                var groups: [SparklineView.BarGroup] = []
+                groups.reserveCapacity(cpu.clusters.count)
+                for c in cpu.clusters {
+                    let tint = Self.clusterTintColor(c)
+                    for idx in c.coreIndices {
+                        orderedValues.append(cpu.perCore[idx])
+                        colors.append(tint)
+                    }
+                    groups.append(SparklineView.BarGroup(label: "\(c.coreCount)\(c.shortLabel)", count: c.coreIndices.count, color: tint))
+                }
+                coresChart.barGroups = groups
+                coresChart.barColors = colors
+                coresChart.primaryValues = orderedValues
+            } else {
+                coresChart.barGroups = []
+                coresChart.barColors = []
+                coresChart.primaryValues = cpu.perCore
+            }
         }
 
         userVal.stringValue = HIGTheme.formatPercent(cpu.userRatio, decimals: 1)
@@ -906,7 +969,16 @@ private final class CPUPopoverContentView: BaseModulePopoverView {
         idleVal.stringValue = HIGTheme.formatPercent(cpu.idleRatio, decimals: 1)
         loadVal.stringValue = String(format: "%.2f · %.2f · %.2f", cpu.load1, cpu.load5, cpu.load15)
 
-        if let e = cpu.eCoreAverage, let p = cpu.pCoreAverage {
+        if cpu.clusters.count >= 2 {
+            if cpu.clusters.count == 2 && cpu.clusters[0].shortLabel == "E" && cpu.clusters[1].shortLabel == "P" {
+                epKeyLabel.stringValue = "\(L("cpu.eCores")) / \(L("cpu.pCores"))"
+            } else {
+                epKeyLabel.stringValue = cpu.clusters.map { Self.localizedShortClusterName($0) }.joined(separator: " / ")
+            }
+            epVal.stringValue = cpu.clusters.map { HIGTheme.formatPercent($0.averageRatio) }.joined(separator: " / ")
+            epVal.superview?.isHidden = false
+        } else if let e = cpu.eCoreAverage, let p = cpu.pCoreAverage {
+            epKeyLabel.stringValue = "\(L("cpu.eCores")) / \(L("cpu.pCores"))"
             epVal.stringValue = "\(HIGTheme.formatPercent(e)) / \(HIGTheme.formatPercent(p))"
             epVal.superview?.isHidden = false
         } else {

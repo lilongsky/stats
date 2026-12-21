@@ -485,6 +485,40 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
                 AppConfigStore.shared.update { c in var m = c.module(module); m.showFrame = on; c.setModule(module, m) }
                 refreshPreviewsOnly()
             })
+            if module == .cpu && mc.widgetStyle == .barChart {
+                let snapCPU = TelemetrySnapshotStore.shared.snapshot.cpu
+                let hasClusters: Bool
+                if let snapCPU {
+                    hasClusters = snapCPU.clusters.count >= 2 || (snapCPU.eCoreCount > 0 && snapCPU.pCoreCount > 0)
+                } else {
+                    var levels: Int32 = 0
+                    var sz = MemoryLayout<Int32>.size
+                    hasClusters = sysctlbyname("hw.nperflevels", &levels, &sz, nil, 0) == 0 && levels >= 2
+                }
+                if hasClusters {
+                    let coreCount = max(1, (snapCPU?.coreCount ?? 0) > 0 ? snapCPU!.coreCount : ProcessInfo.processInfo.activeProcessorCount)
+                    let showAllCheck = makeCheckbox(L("settings.modules.showAllCores"), checked: !mc.cpuClusterGrouping) { on in
+                        AppConfigStore.shared.update { c in
+                            var m = c.module(.cpu)
+                            m.cpuClusterGrouping = !on
+                            c.setModule(.cpu, m)
+                        }
+                        refreshPreviewsOnly()
+                    }
+                    let clusterSummary: String
+                    if let clusters = snapCPU?.clusters, clusters.count >= 2 {
+                        clusterSummary = clusters.map { "\($0.coreCount)\($0.shortLabel)" }.joined(separator: "+")
+                    } else if let e = snapCPU?.eCoreCount, let p = snapCPU?.pCoreCount, e > 0, p > 0 {
+                        clusterSummary = "\(e)E+\(p)P"
+                    } else {
+                        clusterSummary = ""
+                    }
+                    if !clusterSummary.isEmpty {
+                        showAllCheck.toolTip = String(format: L("settings.modules.showAllCores.tooltip"), coreCount, clusterSummary)
+                    }
+                    optionsRow.addArrangedSubview(showAllCheck)
+                }
+            }
         }
 
         optionsRow.addArrangedSubview(HIGTheme.makeFlexibleSpacer())
@@ -638,9 +672,6 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             row.addArrangedSubview(makeProcessCountPopup(module: .cpu, current: mc.topProcessCount))
             row.addArrangedSubview(makeCheckbox(L("settings.modules.combineProcesses"), checked: mc.combineProcesses) { on in
                 AppConfigStore.shared.update { c in var m = c.module(.cpu); m.combineProcesses = on; c.setModule(.cpu, m) }
-            })
-            row.addArrangedSubview(makeCheckbox(L("settings.modules.cpuClusters"), checked: mc.cpuClusterGrouping) { on in
-                AppConfigStore.shared.update { c in var m = c.module(.cpu); m.cpuClusterGrouping = on; c.setModule(.cpu, m) }
             })
             row.addArrangedSubview(makeSectionToggleCheckbox(L("settings.modules.showCoresSection"), module: .cpu, section: "cores", config: mc))
             row.addArrangedSubview(makeSectionToggleCheckbox(L("settings.modules.showProcessesSection"), module: .cpu, section: "processes", config: mc))
@@ -846,7 +877,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
                 sensorPopup.addItem(withTitle: title)
                 sensorPopup.lastItem?.representedObject = key
             }
-            addSensorChoice(title: "Hottest CPU", key: "Hottest CPU")
+            addSensorChoice(title: L("sensors.hottestCPU"), key: "Hottest CPU")
             if let temps = TelemetrySnapshotStore.shared.snapshot.sensors?.temperatures {
                 for r in temps {
                     addSensorChoice(title: r.name, key: r.key)

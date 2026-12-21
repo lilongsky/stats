@@ -43,6 +43,7 @@ struct StatIOReportHandle {
 
     int eCoreCount;
     int pCoreCount;
+    int mCoreCount;
 };
 
 static int read_sysctl_int(const char *name) {
@@ -52,6 +53,17 @@ static int read_sysctl_int(const char *name) {
         return val;
     }
     return 0;
+}
+
+static bool read_sysctl_string(const char *name, char *buf, size_t bufSize) {
+    if (!name || !buf || bufSize == 0) return false;
+    buf[0] = '\0';
+    size_t size = bufSize;
+    if (sysctlbyname(name, buf, &size, NULL, 0) == 0 && buf[0] != '\0') {
+        buf[bufSize - 1] = '\0';
+        return true;
+    }
+    return false;
 }
 
 static int decode_voltage_states_mhz(CFDataRef data, double *outFreqs, int maxCount) {
@@ -265,8 +277,29 @@ StatIOReportHandle *stat_ioreport_create(void) {
     h->channels = subscribedChannels;
     h->prevSample = NULL;
     h->prevTime = 0.0;
-    h->pCoreCount = read_sysctl_int("hw.perflevel0.logicalcpu");
-    h->eCoreCount = read_sysctl_int("hw.perflevel1.logicalcpu");
+    int levels = read_sysctl_int("hw.nperflevels");
+    if (levels >= 2) {
+        for (int i = 0; i < levels; i++) {
+            char nameKey[64];
+            char countKey[64];
+            char levelName[64];
+            snprintf(nameKey, sizeof(nameKey), "hw.perflevel%d.name", i);
+            snprintf(countKey, sizeof(countKey), "hw.perflevel%d.logicalcpu", i);
+            int cnt = read_sysctl_int(countKey);
+            if (cnt <= 0) continue;
+            bool hasName = read_sysctl_string(nameKey, levelName, sizeof(levelName));
+            if (hasName && strcasestr(levelName, "efficiency") != NULL) {
+                h->eCoreCount += cnt;
+            } else if (levels >= 3 && i > 0) {
+                h->mCoreCount += cnt;
+            } else {
+                h->pCoreCount += cnt;
+            }
+        }
+    } else {
+        h->pCoreCount = read_sysctl_int("hw.perflevel0.logicalcpu");
+        h->eCoreCount = read_sysctl_int("hw.perflevel1.logicalcpu");
+    }
     load_pmgr_frequencies(h);
     return h;
 }
@@ -300,8 +333,7 @@ bool stat_ioreport_sample_delta(StatIOReportHandle *handle, StatIOReportMetrics 
     if (items && CFGetTypeID(items) == CFArrayGetTypeID()) {
         CFIndex count = CFArrayGetCount(items);
         double explicitCPUPower = 0.0;
-        double fallbackECPUPower = 0.0;
-        double fallbackPCPUPower = 0.0;
+        double fallbackClusterCPUPower = 0.0;
         double eFreqSum = 0.0, eFreqWeight = 0.0;
         double pFreqSum = 0.0, pFreqWeight = 0.0;
         double mFreqSum = 0.0, mFreqWeight = 0.0;
@@ -326,10 +358,11 @@ bool stat_ioreport_sample_delta(StatIOReportHandle *handle, StatIOReportMetrics 
 
                 if (CFStringCompare(name, CFSTR("CPU Energy"), 0) == kCFCompareEqualTo) {
                     explicitCPUPower += watts;
-                } else if (CFStringCompare(name, CFSTR("ECPU"), 0) == kCFCompareEqualTo) {
-                    fallbackECPUPower += watts;
-                } else if (CFStringCompare(name, CFSTR("PCPU"), 0) == kCFCompareEqualTo) {
-                    fallbackPCPUPower += watts;
+                } else if (CFStringCompare(name, CFSTR("ECPU"), 0) == kCFCompareEqualTo ||
+                           CFStringCompare(name, CFSTR("PCPU"), 0) == kCFCompareEqualTo ||
+                           CFStringCompare(name, CFSTR("MCPU"), 0) == kCFCompareEqualTo ||
+                           CFStringCompare(name, CFSTR("SCPU"), 0) == kCFCompareEqualTo) {
+                    fallbackClusterCPUPower += watts;
                 } else if (CFStringCompare(name, CFSTR("GPU Energy"), 0) == kCFCompareEqualTo) {
                     outMetrics->gpuPowerWatts += watts;
                 } else if (CFStringHasPrefix(name, CFSTR("ANE")) && !cfstring_contains(name, CFSTR("_SRAM"))) {
@@ -392,7 +425,7 @@ bool stat_ioreport_sample_delta(StatIOReportHandle *handle, StatIOReportMetrics 
                     tableCount = (handle->mFreqCount > 0) ? handle->mFreqCount : handle->pFreqCount;
                     clusterSum = &mFreqSum;
                     clusterWeight = &mFreqWeight;
-                } else if (cfstring_contains(name, CFSTR("PCPU")) || cfstring_contains(name, CFSTR("PACC"))) {
+                } else if (cfstring_contains(name, CFSTR("PCPU")) || cfstring_contains(name, CFSTR("PACC")) || cfstring_contains(name, CFSTR("SCPU"))) {
                     table = handle->pFreqs;
                     tableCount = handle->pFreqCount;
                     clusterSum = &pFreqSum;
@@ -440,7 +473,7 @@ bool stat_ioreport_sample_delta(StatIOReportHandle *handle, StatIOReportMetrics 
             }
         }
 
-        outMetrics->cpuPowerWatts = (explicitCPUPower > 0.0) ? explicitCPUPower : (fallbackECPUPower + fallbackPCPUPower);
+        outMetrics->cpuPowerWatts = (explicitCPUPower > 0.0) ? explicitCPUPower : fallbackClusterCPUPower;
         outMetrics->hasPower = (outMetrics->cpuPowerWatts > 0.0 ||
                                 outMetrics->gpuPowerWatts > 0.0 ||
                                 outMetrics->anePowerWatts > 0.0 ||
@@ -468,7 +501,7 @@ bool stat_ioreport_sample_delta(StatIOReportHandle *handle, StatIOReportMetrics 
         }
         if (mFreqWeight > 0.0) {
             double mAvg = mFreqSum / mFreqWeight;
-            double w = (handle->pCoreCount > 0) ? (double)handle->pCoreCount : 1.0;
+            double w = (handle->mCoreCount > 0) ? (double)handle->mCoreCount : ((handle->pCoreCount > 0) ? (double)handle->pCoreCount : 1.0);
             weightedFreq += mAvg * w;
             totalClusterCores += w;
         }

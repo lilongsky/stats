@@ -341,6 +341,12 @@ struct CoreTests {
         #expect(!SensorsProbe.isCPUTemperatureSensor(name: "PMU tdev1", key: "PMU tdev1"))
         #expect(!SensorsProbe.isCPUTemperatureSensor(name: "GPU Die", key: "TG0D"))
         #expect(!SensorsProbe.isCPUTemperatureSensor(name: "NAND CH0 temp", key: "TN0P"))
+        #expect(SensorsProbe.isCPUTemperatureSensor(name: "MACC MTR TEMP0", key: "MACC MTR TEMP0"))
+        #expect(SensorsProbe.isCPUTemperatureSensor(name: "SACC MTR TEMP1", key: "SACC MTR TEMP1"))
+        #expect(SensorsProbe.isCPUTemperatureSensor(name: "MCPU", key: "MCPU"))
+        #expect(SensorsProbe.isCPUTemperatureSensor(name: "SCPU", key: "SCPU"))
+        #expect(!SensorsProbe.isCPUTemperatureSensor(name: "Memory", key: "TM0P"))
+        #expect(!SensorsProbe.isCPUTemperatureSensor(name: "Palm Rest", key: "Ts0P"))
     }
 
     @Test("HistoryStore retains pending buckets when SQLite commit fails")
@@ -570,5 +576,107 @@ struct CoreTests {
         #expect(!legacyCfg.globalHotKey.enabled)
         #expect(legacyCfg.globalHotKey.target == "overview")
         #expect(legacyCfg.globalHotKey.carbonModifiers == 0x0900)
+
+        let legacyCPU = try JSONDecoder().decode(CPUSnapshot.self, from: Data("{\"totalRatio\":0.25,\"coreCount\":8}".utf8))
+        #expect(legacyCPU.clusters.isEmpty)
+
+        let cpuWithClusters = CPUSnapshot(
+            totalRatio: 0.4,
+            perCore: [0.1, 0.2, 0.3],
+            clusters: [
+                CPUClusterMetric(id: "E", name: "Efficiency", shortLabel: "E", coreCount: 6, averageRatio: 0.1, coreIndices: [0, 1, 2, 3, 4, 5]),
+                CPUClusterMetric(id: "P", name: "Performance", shortLabel: "P", coreCount: 4, averageRatio: 0.2, coreIndices: [8, 9, 10, 11]),
+                CPUClusterMetric(id: "S", name: "Super", shortLabel: "S", coreCount: 2, averageRatio: 0.3, coreIndices: [6, 7]),
+            ],
+            eCoreAverage: 0.1,
+            pCoreAverage: 0.233,
+            coreCount: 12,
+            eCoreCount: 6,
+            pCoreCount: 6
+        )
+        let encoded = try JSONEncoder().encode(cpuWithClusters)
+        let decoded = try JSONDecoder().decode(CPUSnapshot.self, from: encoded)
+        #expect(decoded.clusters.count == 3)
+        #expect(decoded.clusters.map(\.shortLabel) == ["E", "P", "S"])
+        #expect(decoded.clusters.map(\.coreCount) == [6, 4, 2])
+        #expect(decoded.clusters[1].coreIndices == [8, 9, 10, 11])
+
+        let legacyCluster = try JSONDecoder().decode(CPUClusterMetric.self, from: Data("{\"id\":\"E\",\"name\":\"Efficiency\",\"shortLabel\":\"E\",\"coreCount\":4,\"averageRatio\":0.2}".utf8))
+        #expect(legacyCluster.coreIndices.isEmpty)
+    }
+
+    @Test("CPUProbe resolves 3-tier M6, 2-tier M1-M4, future S/P/E, sysctl fallback, and homogeneous topologies")
+    func cpuTopologyResolution() {
+        // Apple M6: perflevel0=Super(2), perflevel1=Performance(4), perflevel2=Efficiency(6)
+        // IOKit: cpu0..5="E", cpu6..7="P", cpu8..11="M"
+        var m6IOKit: [Int: String] = [:]
+        for i in 0...5 { m6IOKit[i] = "E" }
+        for i in 6...7 { m6IOKit[i] = "P" }
+        for i in 8...11 { m6IOKit[i] = "M" }
+        let m6 = CPUProbe.resolveTopology(
+            totalCores: 12,
+            iokitClustersByID: m6IOKit,
+            perfLevels: [("Super", 2), ("Performance", 4), ("Efficiency", 6)]
+        )
+        #expect(m6.clusters.count == 3)
+        #expect(m6.clusters.map(\.shortLabel) == ["E", "P", "S"])
+        #expect(m6.clusters.map(\.name) == ["Efficiency", "Performance", "Super"])
+        #expect(m6.clusters[0].coreIndices == [0, 1, 2, 3, 4, 5])
+        #expect(m6.clusters[1].coreIndices == [8, 9, 10, 11])
+        #expect(m6.clusters[2].coreIndices == [6, 7])
+        #expect(m6.eCoreCount == 6)
+        #expect(m6.pCoreCount == 6)
+
+        // Apple M1-M4 2-tier: 4E + 4P
+        var m2IOKit: [Int: String] = [:]
+        for i in 0...3 { m2IOKit[i] = "E" }
+        for i in 4...7 { m2IOKit[i] = "P" }
+        let m2 = CPUProbe.resolveTopology(
+            totalCores: 8,
+            iokitClustersByID: m2IOKit,
+            perfLevels: [("Performance", 4), ("Efficiency", 4)]
+        )
+        #expect(m2.clusters.count == 2)
+        #expect(m2.clusters.map(\.shortLabel) == ["E", "P"])
+        #expect(m2.clusters[0].coreIndices == [0, 1, 2, 3])
+        #expect(m2.clusters[1].coreIndices == [4, 5, 6, 7])
+        #expect(m2.eCoreCount == 4)
+        #expect(m2.pCoreCount == 4)
+
+        // Future 3-tier chip using S/P/E cluster-type codes directly
+        var futureIOKit: [Int: String] = [:]
+        for i in 0...3 { futureIOKit[i] = "E" }
+        for i in 4...7 { futureIOKit[i] = "P" }
+        for i in 8...9 { futureIOKit[i] = "S" }
+        let future = CPUProbe.resolveTopology(
+            totalCores: 10,
+            iokitClustersByID: futureIOKit,
+            perfLevels: [("Super", 2), ("Performance", 4), ("Efficiency", 4)]
+        )
+        #expect(future.clusters.count == 3)
+        #expect(future.clusters.map(\.shortLabel) == ["E", "P", "S"])
+        #expect(future.clusters[2].coreIndices == [8, 9])
+
+        // Sysctl-only fallback (empty IOKit) for 3-tier chip
+        let fallback = CPUProbe.resolveTopology(
+            totalCores: 12,
+            iokitClustersByID: [:],
+            perfLevels: [("Super", 2), ("Performance", 4), ("Efficiency", 6)]
+        )
+        #expect(fallback.clusters.count == 3)
+        #expect(fallback.clusters.map(\.shortLabel) == ["E", "P", "S"])
+        #expect(fallback.clusters[0].coreIndices == [0, 1, 2, 3, 4, 5])
+        #expect(fallback.clusters[1].coreIndices == [6, 7, 8, 9])
+        #expect(fallback.clusters[2].coreIndices == [10, 11])
+
+        // Homogeneous / Intel 1-tier CPU
+        let intel = CPUProbe.resolveTopology(
+            totalCores: 8,
+            iokitClustersByID: Dictionary(uniqueKeysWithValues: (0..<8).map { ($0, "P") }),
+            perfLevels: [("Performance", 8)]
+        )
+        #expect(intel.clusters.isEmpty)
+        #expect(intel.eCoreCount == 0)
+        #expect(intel.pCoreCount == 0)
     }
 }

@@ -23,6 +23,18 @@ public final class SparklineView: NSView {
         }
     }
 
+    public struct BarGroup {
+        public let label: String
+        public let count: Int
+        public let color: NSColor
+
+        public init(label: String, count: Int, color: NSColor) {
+            self.label = label
+            self.count = count
+            self.color = color
+        }
+    }
+
     public var mode: Mode = .line {
         didSet { needsDisplay = true }
     }
@@ -32,6 +44,14 @@ public final class SparklineView: NSView {
     }
 
     public var secondaryValues: [Float] = [] {
+        didSet { needsDisplay = true }
+    }
+
+    public var barColors: [NSColor] = [] {
+        didSet { needsDisplay = true }
+    }
+
+    public var barGroups: [BarGroup] = [] {
         didSet { needsDisplay = true }
     }
 
@@ -180,20 +200,72 @@ public final class SparklineView: NSView {
         let rect = bounds.insetBy(dx: 1, dy: 2)
         guard rect.width > 4, rect.height > 4, !primaryValues.isEmpty else { return }
         let count = primaryValues.count
+        let maxVal = max(1e-6, maxScale ?? 1.0)
+        let hasValidGroups = barGroups.count >= 2 && barGroups.reduce(0) { $0 + max(0, $1.count) } == count
+
+        if hasValidGroups {
+            let labelHeight: CGFloat = 12.0
+            let barRect = CGRect(x: rect.minX, y: rect.minY + labelHeight, width: rect.width, height: max(8, rect.height - labelHeight))
+            let gap: CGFloat = count > 16 ? 1.5 : 2.0
+            let groupGap: CGFloat = 5.0
+            let totalGaps = CGFloat(count - 1) * gap + CGFloat(barGroups.count - 1) * groupGap
+            let barW = max(1.8, (barRect.width - totalGaps) / CGFloat(count))
+            let labelFont = HIGTheme.monospacedDigits(8.5, weight: .medium)
+
+            var x = barRect.minX
+            var valueIndex = 0
+            for (gIdx, group) in barGroups.enumerated() where group.count > 0 {
+                let groupStartX = x
+                for j in 0..<group.count {
+                    let norm = CGFloat(max(0.03, min(1.0, Double(primaryValues[valueIndex]) / maxVal)))
+                    let h = norm * barRect.height
+                    let color = valueIndex < barColors.count ? barColors[valueIndex] : group.color
+
+                    cg.setFillColor(NSColor.quaternaryLabelColor.withAlphaComponent(0.22).cgColor)
+                    cg.addPath(CGPath(roundedRect: CGRect(x: x, y: barRect.minY, width: barW, height: barRect.height), cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
+                    cg.fillPath()
+
+                    cg.setFillColor(color.cgColor)
+                    cg.addPath(CGPath(roundedRect: CGRect(x: x, y: barRect.minY, width: barW, height: h), cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
+                    cg.fillPath()
+
+                    valueIndex += 1
+                    x += barW
+                    if j < group.count - 1 { x += gap }
+                }
+                let groupEndX = x
+                if !group.label.isEmpty {
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: labelFont,
+                        .foregroundColor: group.color.withAlphaComponent(0.85),
+                    ]
+                    let nsLabel = group.label as NSString
+                    let sz = nsLabel.size(withAttributes: attrs)
+                    let centerX = (groupStartX + groupEndX) / 2.0
+                    let clampedX = max(rect.minX, min(rect.maxX - sz.width, centerX - sz.width / 2.0))
+                    nsLabel.draw(at: NSPoint(x: clampedX, y: rect.minY + (labelHeight - sz.height) / 2.0 - 0.5), withAttributes: attrs)
+                }
+                if gIdx < barGroups.count - 1 {
+                    x += gap + groupGap
+                }
+            }
+            return
+        }
+
         let gap: CGFloat = count > 16 ? 1.5 : 2.5
         let barW = max(2.0, (rect.width - CGFloat(count - 1) * gap) / CGFloat(count))
-        let maxVal = max(1e-6, maxScale ?? 1.0)
 
         for i in 0..<count {
             let norm = CGFloat(max(0.03, min(1.0, Double(primaryValues[i]) / maxVal)))
             let x = rect.minX + CGFloat(i) * (barW + gap)
             let h = norm * rect.height
+            let color = i < barColors.count ? barColors[i] : primaryColor
 
             cg.setFillColor(NSColor.quaternaryLabelColor.withAlphaComponent(0.25).cgColor)
             cg.addPath(CGPath(roundedRect: CGRect(x: x, y: rect.minY, width: barW, height: rect.height), cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
             cg.fillPath()
 
-            cg.setFillColor(primaryColor.cgColor)
+            cg.setFillColor(color.cgColor)
             cg.addPath(CGPath(roundedRect: CGRect(x: x, y: rect.minY, width: barW, height: h), cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
             cg.fillPath()
         }
